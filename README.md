@@ -2,41 +2,32 @@
 <h1 align="center">Tuckbar</h1>
 <p align="center">Open your Mac’s menu bar icons in a second row.</p>
 <p align="center"><strong>English</strong> · <a href="README.zh-CN.md">简体中文</a></p>
+<p align="center"><strong><a href="https://github.com/jnmxw42tsz-crypto/Tuckbar/releases/download/v1.4.1/Tuckbar-1.4.1-macOS-universal.zip">Download Tuckbar 1.4.1 for macOS (ZIP, 2.2 MiB)</a></strong> · <a href="https://github.com/jnmxw42tsz-crypto/Tuckbar/releases/tag/v1.4.1">Pre-release notes</a> · <a href="https://github.com/jnmxw42tsz-crypto/Tuckbar/releases/download/v1.4.1/Tuckbar-1.4.1-macOS-universal.zip.sha256">SHA-256 checksum</a></p>
 
 ![The tray above six sample icons and a settings button. The same example count appears on the tray and chat icon.](docs/preview.svg)
 
 *Illustration with sample icons and an example unread count.*
 
-**1.4.1 pre-release · Source only · MIT**
-
 Tuckbar groups extra menu bar icons behind a single button. Click it to open a second row, then click an icon to open the app’s own menu or popover. Live meters such as iStat Menus stay in the system bar.
 
 The universal build targets **macOS 12 Monterey and later** on Apple silicon and Intel. Native and Rosetta startup checks passed on macOS 27.2.1. [See the compatibility matrix](docs/COMPATIBILITY.md) for the desktop checks still needed on Tahoe, earlier systems and Intel hardware.
 
-## Build from source
-
-Use a Mac with Git and recent Xcode Command Line Tools. Download and extract the source ZIP or clone the repository. Open Terminal in the folder containing `build.sh` and run the following commands.
-
-```sh
-bash test.sh
-bash build.sh
-```
-
-The scripts use the local Swift and Clang tools. They download no packages and leave installed apps alone. The result is **`build/Tuckbar.app`**. You can [check compatibility](docs/COMPATIBILITY.md) before opening the tray.
-
 ## Install and grant access
 
+[Download the universal ZIP](https://github.com/jnmxw42tsz-crypto/Tuckbar/releases/download/v1.4.1/Tuckbar-1.4.1-macOS-universal.zip) to get `Tuckbar.app`. No Xcode or compilation is required.
+
+> [!IMPORTANT]
+> This pre-release uses an ad hoc signature. It has no Developer ID signature or Apple notarization, so macOS may block it. [Apple’s guide to opening downloaded apps](https://support.apple.com/en-us/102445)
+
 1. Quit any older copy of Tuckbar and pause other menu bar managers.
-2. Move `build/Tuckbar.app` to **Applications** and open it there. Look for three dots over a tray in the menu bar. Tuckbar has no permanent Dock icon.
-3. Follow the prompt to enable **Accessibility** for **Tuckbar**. Once authorized, Tuckbar automatically looks for buttons it can group.
+2. Double-click the ZIP, drag `Tuckbar.app` to **Applications**, then open it from there.
+3. Grant **Accessibility** access to **Tuckbar** when prompted. Click the three dots over a tray in the menu bar to open the second row. Tuckbar has no permanent Dock icon.
 
 | macOS | Where to grant access |
 | --- | --- |
 | 12 Monterey | System Preferences → Security & Privacy → Privacy → Accessibility |
 | 13 through 26, including Tahoe | System Settings → Privacy & Security → Accessibility |
 | 27 | System Settings → Privacy & Security → Device Control and Data Access |
-
-A local build has an ad hoc signature. macOS may block a copy downloaded or transferred from another Mac. If that happens, build from trusted source on the destination Mac or use a Developer ID-signed, notarized release when available. Keep macOS security protections enabled.
 
 ## Choose what stays in the menu bar
 
@@ -78,10 +69,21 @@ Accessibility lets Tuckbar identify buttons, read available labels, images and c
 
 ## Troubleshooting
 
-- **macOS says the app requires a newer version.** Version 1.3 required macOS 27. Build 1.4.1 from this source and open the new copy in Applications. On macOS 12–26 the app selects divider mode.
+- **macOS says the app requires a newer version.** Version 1.3 required macOS 27. Install the universal 1.4.1 build above and open the new copy in Applications. On macOS 12–26 the app selects divider mode.
 - **Tuckbar still asks for access.** Confirm you opened the installed copy. Toggle its permission off and on. If needed, remove only the old Tuckbar entry and add `/Applications/Tuckbar.app` again.
 - **An icon is missing.** Choose **Show All Items** and check the app’s own icon preference. Where available, check **System Settings → Menu Bar → Allow in the Menu Bar**. Choose **Resume Hiding** to rescan.
 - **An icon still appears in both rows.** On macOS 12 through 26, right-click the tray and choose **Place Divider Automatically**. If the problem persists, **Copy Hiding Status** copies just the app and macOS versions, the placement result and icon totals. No screenshot is needed. On newer systems, **Second row · Originals visible** indicates mirror mode.
+
+## Build from source
+
+Use a Mac with Git and recent Xcode Command Line Tools. Download and extract the source ZIP or clone the repository. Open Terminal in the folder containing `build.sh` and run the following commands.
+
+```sh
+bash test.sh
+bash build.sh
+```
+
+The scripts use the local Swift and Clang tools. They download no packages and leave installed apps alone. The result is **`build/Tuckbar.app`**. You can [check compatibility](docs/COMPATIBILITY.md) before opening the tray.
 
 ## Development and license
 

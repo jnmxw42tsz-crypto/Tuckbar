@@ -2,41 +2,32 @@
 <h1 align="center">Tuckbar</h1>
 <p align="center">点一下托盘，在 Mac 菜单栏下方展开第二排图标。</p>
 <p align="center"><a href="README.md">English</a> · <strong>简体中文</strong></p>
+<p align="center"><strong><a href="https://github.com/jnmxw42tsz-crypto/Tuckbar/releases/download/v1.4.1/Tuckbar-1.4.1-macOS-universal.zip">下载 Tuckbar 1.4.1 通用版（ZIP，2.2 MiB）</a></strong> · <a href="https://github.com/jnmxw42tsz-crypto/Tuckbar/releases/tag/v1.4.1">预发布说明</a> · <a href="https://github.com/jnmxw42tsz-crypto/Tuckbar/releases/download/v1.4.1/Tuckbar-1.4.1-macOS-universal.zip.sha256">SHA-256 校验文件</a></p>
 
 ![托盘按钮下方有六个示例图标和一个设置按钮。托盘和聊天图标显示同一个示例未读数。](docs/preview.svg)
 
 *图标和未读数字均为示例。*
 
-**1.4.1 预发布版 · 仅提供源码 · MIT 许可**
-
 Tuckbar 自动把多余的菜单栏图标收进一个托盘按钮。点开托盘，再点第二排里的图标，即可打开对应应用的菜单或弹窗。iStat Menus 的实时读数会保留在系统菜单栏。
 
 通用版面向 **macOS 12 Monterey 及以上版本**，包含 Apple 芯片与 Intel 两种架构的原生代码。在 macOS 27.2.1 上，原生和 Rosetta 启动检查均已通过。Tahoe、较早版本系统和 Intel 真机的验证进度见[兼容性记录](docs/COMPATIBILITY.md)。
 
-## 从源码构建
-
-在 Mac 上准备好 Git 和较新的 Xcode 命令行工具。下载并解压源码，或克隆本仓库。在终端进入包含 `build.sh` 的文件夹，依次运行以下命令。
-
-```sh
-bash test.sh
-bash build.sh
-```
-
-脚本使用本机的 Swift 和 Clang，不下载额外依赖，也不会替换已安装的应用。构建完成后会生成 **`build/Tuckbar.app`**。打开托盘前，可以先运行[兼容性检查](docs/COMPATIBILITY.md)。
-
 ## 安装与授权
 
+[下载通用版 ZIP](https://github.com/jnmxw42tsz-crypto/Tuckbar/releases/download/v1.4.1/Tuckbar-1.4.1-macOS-universal.zip)，解压即可得到 `Tuckbar.app`，无需安装 Xcode 或自行编译。
+
+> [!IMPORTANT]
+> 此预发布版使用临时签名，尚未使用 Developer ID 签名，也未经 Apple 公证。macOS 可能会阻止打开。[查看 Apple 的安全说明](https://support.apple.com/zh-cn/102445)
+
 1. 退出旧版 Tuckbar，暂停其他菜单栏管理工具。
-2. 把 `build/Tuckbar.app` 移到「应用程序」文件夹，再从那里打开。菜单栏里，三个小点下方带托盘的图标就是 Tuckbar。它在程序坞里没有常驻图标。
-3. 按提示在设置中为 **Tuckbar** 开启「辅助功能」权限。授权后，Tuckbar 会自动识别可以收起的按钮。
+2. 双击 ZIP 解压，将 `Tuckbar.app` 拖到「应用程序」文件夹，再从那里打开。
+3. 按提示为 **Tuckbar** 开启「辅助功能」权限。点菜单栏里三个小点下方带托盘的图标，即可展开第二排。Tuckbar 不常驻程序坞。
 
 | 系统版本 | 授权位置 |
 | --- | --- |
 | macOS 12 Monterey | 系统偏好设置 → 安全性与隐私 → 隐私 → 辅助功能 |
 | macOS 13 至 26，含 Tahoe | 系统设置 → 隐私与安全性 → 辅助功能 |
 | macOS 27 | 系统设置 → 隐私与安全 → 设备控制和数据访问 |
-
-本地构建的应用使用临时签名。从其他 Mac 传来或从网上下载的副本可能被系统拦截。遇到这种情况，可以在目标 Mac 上用可信源码自行构建，或在有正式发行版时使用经过 Developer ID 签名和 Apple 公证的版本。请保留 macOS 的安全保护。
 
 ## 选择哪些图标留在菜单栏
 
@@ -78,10 +69,21 @@ Tuckbar 通过辅助功能识别按钮、读取可用的标签、图像和未读
 
 ## 常见问题
 
-- **提示系统版本过低。** 1.3 版要求 macOS 27。请从本仓库构建 1.4.1 版，并从「应用程序」打开新副本。macOS 12 至 26 会使用分隔线模式。
+- **提示系统版本过低。** 1.3 版要求 macOS 27。请安装上方的 1.4.1 通用版，并从「应用程序」打开新副本。macOS 12 至 26 会使用分隔线模式。
 - **仍然提示授权。** 确认打开的是「应用程序」里的版本。先关闭再打开 Tuckbar 的辅助功能权限。若仍无效，只移除旧的 Tuckbar 条目，再添加 `/Applications/Tuckbar.app`。
 - **两排里都找不到某个图标。** 先选「显示所有项目」，检查应用自己的菜单栏图标设置。若系统提供「系统设置 → 菜单栏 → 允许在菜单栏显示」，也检查对应开关。选「恢复隐藏」可以重新识别。
 - **两排都出现同一个图标。** 在 macOS 12 至 26 上，右击托盘，选择「自动放置分隔线」。如果还有重复，选择「复制收起状态」即可取得应用与系统版本、收起结果和图标数量。无需提供截图。在更新的系统上，「第二排 · 原图标仍在顶栏」表示正在使用镜像模式。
+
+## 从源码构建
+
+在 Mac 上准备好 Git 和较新的 Xcode 命令行工具。下载并解压源码，或克隆本仓库。在终端进入包含 `build.sh` 的文件夹，依次运行以下命令。
+
+```sh
+bash test.sh
+bash build.sh
+```
+
+脚本使用本机的 Swift 和 Clang，不下载额外依赖，也不会替换已安装的应用。构建完成后会生成 **`build/Tuckbar.app`**。打开托盘前，可以先运行[兼容性检查](docs/COMPATIBILITY.md)。
 
 ## 开发与许可
 
