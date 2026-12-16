@@ -26,6 +26,26 @@ enum DirectPressResult {
         return nil
     }
 
+    /// AppKit can also accept an unadvertised AXPress without opening anything.
+    /// Only a complete list for an app button can bypass that first request.
+    static func hostedPress(secondary: Bool, system: Bool, readActions: () -> (AXError, [String]?)?,
+                            perform: (String) -> Self) -> Self {
+        if !secondary {
+            if !system {
+                guard let (status, names) = readActions() else { return .refused }
+                if status == .invalidUIElement { return .stale }
+                if status == .success, let names, !names.contains(kAXPressAction) {
+                    return names.contains(kAXShowMenuAction) ? perform(kAXShowMenuAction) : .unsupported
+                }
+            }
+            // A modal timeout can mean the press already succeeded.
+            let primary = perform(kAXPressAction)
+            guard primary == .unsupported else { return primary }
+        }
+        guard let (status, names) = readActions() else { return .refused }
+        return secondaryRefusal(status, actions: names) ?? perform(kAXShowMenuAction)
+    }
+
     func canRefresh(_ item: some DirectPressTarget, uniqueID: Bool) -> Bool {
         self == .stale && uniqueID && !item.identifier.isEmpty
     }
@@ -430,27 +450,24 @@ enum MenuItems {
                 guard id == (system ? item.bundleID : item.identifier) else { return .stale }
             }
         }
+        func readActions() -> (AXError, [String]?)? {
+            guard shouldProceed(), !owner.isTerminated else { return nil }
+            var names: CFArray?
+            let timeout = AXUIElementSetMessagingTimeout(item.button, 0.12)
+            if timeout == .invalidUIElement { return (.invalidUIElement, nil) }
+            guard timeout == .success else { return nil }
+            let result = AXUIElementCopyActionNames(item.button, &names)
+            guard shouldProceed(), !owner.isTerminated else { return nil }
+            return (result, names as? [String])
+        }
         func perform(_ action: String) -> DirectPressResult {
             guard shouldProceed(), !owner.isTerminated else { return .refused }
-            if action == kAXShowMenuAction {
-                var names: CFArray?
-                let timeout = AXUIElementSetMessagingTimeout(item.button, 0.12)
-                guard timeout == .success else { return timeout == .invalidUIElement ? .stale : .refused }
-                let result = AXUIElementCopyActionNames(item.button, &names)
-                if let refusal = DirectPressResult.secondaryRefusal(result, actions: names as? [String]) {
-                    return refusal
-                }
-            }
             let configured = AXUIElementSetMessagingTimeout(item.button, 0.45)
             guard configured == .success else { return configured == .invalidUIElement ? .stale : .refused }
             guard shouldProceed(), !owner.isTerminated else { return .refused }
             return .action(AXUIElementPerformAction(item.button, action as CFString))
         }
-        if secondary { return perform(kAXShowMenuAction) }
-        let primary = perform(kAXPressAction)
-        // Only a definite lack of support permits trying the distinct
-        // menu action. A modal timeout can mean the press already succeeded.
-        return primary == .unsupported ? perform(kAXShowMenuAction) : primary
+        return .hostedPress(secondary: secondary, system: system, readActions: readActions, perform: perform)
     }
 
     static func ownButtonFrames() -> [CGRect] {

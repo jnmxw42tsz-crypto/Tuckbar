@@ -28,6 +28,15 @@ final class MenuHint {
         }
     }
 
+    func showSystemLimit(group: Bool, below anchor: BarAnchor) {
+        let text = group
+            ? L("macOS can’t show this Control Center group on its own. Other icons are still hidden.",
+                "macOS 无法单独显示这个控制中心分组。其他图标仍保持收起。")
+            : L("This system control can’t be shown on its own. Other icons are still hidden.",
+                "无法单独显示这个系统控件。其他图标仍保持收起。")
+        present(text, below: anchor)
+    }
+
     func showTemporary(name: String, below anchor: BarAnchor) {
         present(L("Click \(name) in the menu bar. It will hide again automatically.",
                   "请点顶栏里的「\(name)」原图标，用完会自动收起。"), below: anchor)

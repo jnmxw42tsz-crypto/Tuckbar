@@ -37,6 +37,10 @@ xcrun swiftc "${flags[@]}" Sources/Mark.swift Tests/MarkTests.swift -o "$out/mar
 "$out/mark"
 xcrun swiftc "${flags[@]}" Sources/StatusGlyph.swift Tests/StatusGlyphTests.swift -o "$out/status-glyphs"
 "$out/status-glyphs"
+xcrun swiftc "${flags[@]}" Sources/StatusGlyph.swift Sources/ItemPresentation.swift \
+  Tests/ItemPresentationTests.swift -o "$out/item-presentation"
+"$out/item-presentation" -AppleLanguages '(en)'
+"$out/item-presentation" -AppleLanguages '(zh-Hans)'
 xcrun swiftc "${flags[@]}" Sources/BarPolicy.swift Sources/BadgeTotal.swift Sources/StatusArtwork.swift \
   Tests/StatusArtworkTests.swift -o "$out/status-artwork"
 "$out/status-artwork"

@@ -603,6 +603,10 @@ final class AppController: NSObject, NSApplicationDelegate {
         }
         finishDirectPress()
         guard result != .handled, phase == .ready else { return }
+        if item.isSystem {
+            explainSystemLimit(item)
+            return
+        }
         let available = canReveal(item)
         let name = ItemPresentation.displayName(for: item)
         showHint { $0.showUnavailable(name: name, canReveal: available, below: $1) }
@@ -630,10 +634,20 @@ final class AppController: NSObject, NSApplicationDelegate {
         DispatchQueue.main.asyncAfter(deadline: .now() + 3.5) { [weak message] in message?.close() }
     }
 
+    private func explainSystemLimit(_ item: MenuItemRef) {
+        guard phase == .ready, visibility.isFiltering else { return }
+        let group = ItemPresentation.isCustomGroup(item)
+        showHint { $0.showSystemLimit(group: group, below: $1) }
+    }
+
     private func revealOriginal(_ item: MenuItemRef) {
         guard phase == .ready || phase == .opening else { return }
         drawer.close()
         guard AXIsProcessTrusted() else { setUpAccess(); return }
+        if item.isSystem {
+            explainSystemLimit(item)
+            return
+        }
         let name = ItemPresentation.displayName(for: item)
         guard canReveal(item) else {
             finishDirectPress()

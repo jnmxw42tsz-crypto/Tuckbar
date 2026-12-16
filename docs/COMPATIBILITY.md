@@ -8,8 +8,16 @@ The universal app targets macOS 12 Monterey and later on Apple silicon and Intel
 | --- | --- | --- |
 | macOS 12 through 15 | `classic` | Divider behavior has automated coverage. Desktop checks remain open. |
 | macOS Tahoe 26 | `classic` | Placement and duplicate icons still need desktop checks on 26.3.1 and 26.7. |
-| macOS 27 or later with the [menu bar interface](../Sources/MenuVisibility.m) | `hosted` | The installed 1.4.2 build 7 passed the focused checks below on macOS 27.2.1. |
+| macOS 27 or later with the [menu bar interface](../Sources/MenuVisibility.m) | `hosted` | Build 8 targets this mode. The desktop checks below identify the exact build tested. |
 | macOS 27 or later without that interface | `mirror` | The second row should leave original icons visible. Desktop verification remains open. |
+
+## Tuckbar 1.4.2 build 8
+
+The universal ZIP passed signature and deployment target checks for both architectures. Its extracted app selected hosted mode on macOS 27.2.1 both natively on Apple silicon and under Rosetta. The native automated suite passed. A startup check does not exercise live menu actions.
+
+The release adds a check for unsupported primary actions, a separate explanation for system controls and localized labels for recognized Control Center groups. An explicit Option gesture on a system control does not invoke its regular action. A label is only used to choose artwork. Button identity is checked separately.
+
+The [direct action tests](../Tests/DirectPressTests.swift) cover explicit refusals, menu-only apps, stale replies, missing action lists and cancellation. The [offscreen drawer](../Tests/DrawerBadgeTests.swift) checks mouse and keyboard input. [Group label tests](../Tests/ItemPresentationTests.swift) cover English and Simplified Chinese and reject malformed or mismatched identifiers. These tests use synthetic examples.
 
 ## Tuckbar 1.4.2 build 7
 

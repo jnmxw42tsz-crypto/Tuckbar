@@ -93,6 +93,7 @@ private final class RowButton: NSButton {
     override var canBecomeKeyView: Bool { acceptsFirstResponder && !isHiddenOrHasHiddenAncestor }
     var activate: () -> Void = {}
     var context: (() -> Void)?
+    var isSystemItem = false
     private(set) var reveal: (() -> Void)?
     private var revealHelp: String?
     var focusChanged: ((RowButton) -> Void)?
@@ -264,8 +265,9 @@ private final class RowButton: NSButton {
     }
 
     func revealIfRequested(_ event: NSEvent) -> Bool {
-        guard event.modifierFlags.intersection([.command, .control, .option, .shift]) == .option,
-              let reveal else { return false }
+        guard event.modifierFlags.intersection([.command, .control, .option, .shift]) == .option else { return false }
+        // Do not let a gesture intended to reveal a system icon toggle a setting.
+        guard let reveal else { return isSystemItem }
         reveal()
         return true
     }
@@ -449,8 +451,10 @@ final class Drawer {
             button.setFrameOrigin(NSPoint(x: CGFloat(index) * pitch, y: 0))
             button.activate = { open(entry.item, false) }
             button.context = { open(entry.item, true) }
-            if let reveal, !entry.item.isSystem {
-                button.enableReveal(showHelp: entry.ordinal == nil) { reveal(entry.item) }
+            button.isSystemItem = entry.item.isSystem
+            if let reveal {
+                // System items use the same gesture for an explanation only.
+                button.enableReveal(showHelp: !button.isSystemItem && entry.ordinal == nil) { reveal(entry.item) }
             }
             button.focusChanged = { [weak self] _ in self?.highlight(nil) }
             icons.addSubview(button)

@@ -15,7 +15,7 @@ The universal build targets **macOS 12 Monterey and later** on Apple silicon and
 
 ## Install and grant access
 
-[Download the Tuckbar 1.4.2 universal ZIP](https://github.com/jnmxw42tsz-crypto/Tuckbar/releases/download/v1.4.2/Tuckbar-1.4.2-macOS-universal.zip). The archive contains `Tuckbar.app`. You can run it without installing Xcode or compiling the source.
+[Download the Tuckbar 1.4.2 universal ZIP (build 8)](https://github.com/jnmxw42tsz-crypto/Tuckbar/releases/download/v1.4.2/Tuckbar-1.4.2-macOS-universal.zip). The archive contains `Tuckbar.app`. You can run it without installing Xcode or compiling the source.
 
 > [!IMPORTANT]
 > This pre-release uses an ad hoc signature. It has no Developer ID signature or Apple notarization, so macOS may block it. [Apple’s guide to opening downloaded apps](https://support.apple.com/en-us/102445)
@@ -60,11 +60,11 @@ Tuckbar positions the divider automatically. Right-click the tray to see how man
 
 In version 1.4.2, you can temporarily show one app’s original icon on macOS 27 in hosted mode. If a menu doesn’t appear, **Option-click the app’s icon in the second row**, then click the original in the menu bar. Other hidden icons stay tucked away, and your **Keep in Menu Bar** choices stay the same.
 
-When an app explicitly reports that it doesn’t support a click or right-click, Tuckbar tries to show the original icon automatically. You still click it yourself. If left alone, the icon hides again after about 12 seconds. Clicking it extends the timer to about 30 seconds. Clicking elsewhere, choosing a menu item or reopening the row hides it sooner.
+If an app offers only a menu action, Tuckbar uses it once. When an app explicitly reports that it doesn’t support a click or right-click, Tuckbar tries to show the original icon automatically. You can then click it yourself. If left alone, the icon hides again after about 12 seconds. Clicking it extends the timer to about 30 seconds. Clicking elsewhere, choosing a menu item or reopening the row hides it sooner.
 
 Tuckbar needs to verify that the app has a single menu bar button and that there’s space for it. System controls and apps with multiple buttons don’t support this shortcut. It’s also unavailable in divider mode on macOS 12 through 26. If Tuckbar can’t show just that icon, it won’t switch to **Show All Items**.
 
-**Custom Control Center groups** can lose their clickable button when macOS hides them. To use the original group in that case, choose **Show All Items** from the tray menu. Other hidden items also return until you choose **Resume Hiding**.
+**Custom Control Center groups** can lose their clickable button when macOS hides them. Option-clicking a system control explains this limit without pressing it. To use the original group in that case, choose **Show All Items** from the tray menu. Other hidden items also return until you choose **Resume Hiding**.
 
 ## Live icons and unread counts
 

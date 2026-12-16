@@ -23,11 +23,11 @@ enum MenuAccess {
     }
 
     /// A reply can wait on the main queue past cancellation or the watchdog.
-    /// A late refusal must never authorize a new action on the user's behalf.
+    /// Only a timely refusal from the unique original button may reveal it.
     static func reply(_ result: DirectPressResult, ticket: Progress, deadline: DispatchTime,
-                      now: DispatchTime = .now()) -> DirectPressResult? {
+                      uniqueOriginal: Bool, now: DispatchTime = .now()) -> DirectPressResult? {
         guard !ticket.isCancelled else { return nil }
-        return result == .unsupported && now >= deadline ? .refused : result
+        return result == .unsupported && (!uniqueOriginal || now >= deadline) ? .refused : result
     }
 
     static func attemptDirectPress(_ item: MenuItemRef, secondary: Bool, ticket: Progress, uniqueID: Bool,
@@ -36,9 +36,10 @@ enum MenuAccess {
         // queued action after its original deadline, even in that case.
         let deadline = DispatchTime.now() + pressTimeout
         let current = { !ticket.isCancelled && DispatchTime.now() < deadline }
-        let finish: (DirectPressResult) -> Void = { result in
+        @Sendable func finish(_ result: DirectPressResult, refreshed: Bool = false) {
             DispatchQueue.main.async {
-                if let value = reply(result, ticket: ticket, deadline: deadline) { completion(value) }
+                if let value = reply(result, ticket: ticket, deadline: deadline,
+                                     uniqueOriginal: uniqueID && !refreshed) { completion(value) }
             }
         }
         clicks.async {
@@ -57,7 +58,8 @@ enum MenuAccess {
                     guard current() else { finish(.stale); return }
                     let result = MenuItems.press(replacement, secondary: secondary, verifyIdentity: true,
                                                  shouldProceed: current)
-                    finish(result)
+                    // The controller still holds the stale original, not the replacement.
+                    finish(result, refreshed: true)
                 }
             }
         }

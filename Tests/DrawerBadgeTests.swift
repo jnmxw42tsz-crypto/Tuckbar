@@ -45,10 +45,12 @@ private extension Drawer {
                                windowNumber: 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
         }
         var opened = [String](), secondary = [String](), revealed = [String]()
-        var settings = 0
+        var settings = 0, systemRequests = 0
         panel.contentView = makeContent(entries, widthLimit: 500, open: { item, context in
             if context { secondary.append(item.bundleID) } else { opened.append(item.bundleID) }
-        }, options: { _ in settings += 1 }, reveal: { revealed.append($0.bundleID) })
+        }, options: { _ in settings += 1 }, reveal: { item in
+            if item.isSystem { systemRequests += 1 } else { revealed.append(item.bundleID) }
+        })
         let target = buttons[1]
         let help = target.accessibilityHelp() ?? ""
         precondition(help.contains("Option") && help.contains("Return") && help.contains("Space"))
@@ -69,7 +71,12 @@ private extension Drawer {
         precondition(!key(36, [.command, .option]) && !key(49, [.control, .option]) && !key(124))
         precondition(highlighted == 1 && key(36, []) && opened == [ids[1]])
         highlight(2)
-        precondition(!key(36) && buttons[2].reveal == nil)
+        let system = buttons[2]
+        precondition(system.accessibilityHelp() != help && systemRequests == 0)
+        precondition(key(36) && key(49) && key(76) && systemRequests == 3)
+        precondition(!system.revealIfRequested(mouse([])) && !system.revealIfRequested(mouse([.shift, .option])))
+        system.mouseDown(with: mouse(.option))
+        precondition(systemRequests == 4 && opened == [ids[1]] && secondary == [ids[1], ids[1]])
         highlight(3)
         precondition(revealed == Array(repeating: ids[1], count: 4))
         precondition(key(49) && revealed.last == ids[3] && opened.count == 1)
@@ -77,11 +84,16 @@ private extension Drawer {
         precondition(buttons[3].toolTip == "Item 3" && buttons[3].accessibilityHelp() != help)
         highlight(4)
         precondition(!key(49) && buttons[4].reveal == nil && key(36, []) && settings == 1)
+        system.performClick(nil)
+        system.mouseDown(with: mouse([.control, .option]))
+        system.rightMouseDown(with: mouse(.option, type: .rightMouseDown))
+        precondition(opened == [ids[1], ids[2]] && secondary == [ids[1], ids[1], ids[2], ids[2]])
         close()
         panel.contentView = makeContent(entries, widthLimit: 500, open: { item, _ in opened.append(item.bundleID) },
                                         options: { _ in preconditionFailure() })
         precondition(!key(36) && !buttons[0].revealIfRequested(mouse(.option)))
-        precondition(key(49, []) && opened == [ids[1], ids[0]])
+        precondition(buttons[2].revealIfRequested(mouse(.option)) && systemRequests == 4)
+        precondition(key(49, []) && opened == [ids[1], ids[2], ids[0]])
         precondition(!isVisible && globalMonitor == nil && localMonitor == nil)
         close()
         print("Drawer temporary reveal gestures passed.")

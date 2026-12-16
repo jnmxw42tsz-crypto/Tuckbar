@@ -1,6 +1,6 @@
 # Releasing Tuckbar
 
-The 1.4.2 release plan is a **GitHub pre-release** with a universal app ZIP and its SHA-256 checksum. Both README files also link to the source archive for the same tag. The app uses an ad hoc signature and has no Developer ID signature or Apple notarization. Explain this in the release notes because macOS may block the download.
+Tuckbar 1.4.2 (build 8) is a **GitHub pre-release** with a universal app ZIP and its SHA-256 checksum. Both README files also link to the source archive for the same tag. The app uses an ad hoc signature and has no Developer ID signature or Apple notarization. Explain this in the release notes because macOS may block the download.
 
 ## Check the tag and source
 

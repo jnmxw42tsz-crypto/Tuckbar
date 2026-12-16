@@ -137,6 +137,19 @@ enum ItemPresentation {
             }
             return (owner.parentName ?? item.name, owner.icon, owner.isApplicationIcon)
         }
+        let (name, symbol) = systemInfo(for: item)
+        return (name, NSImage(systemSymbolName: symbol, accessibilityDescription: name) ?? fallback, false)
+    }
+
+    static func isCustomGroup(_ item: MenuItemRef) -> Bool {
+        let prefix = "com.apple.menuextra.controlcenter-BentoBox-"
+        guard item.identifier == item.bundleID, item.bundleID.hasPrefix(prefix) else { return false }
+        let suffix = item.bundleID.dropFirst(prefix.count)
+        guard let number = Int(suffix), number > 0 else { return false }
+        return String(number) == suffix
+    }
+
+    static func systemInfo(for item: MenuItemRef) -> (name: String, symbol: String) {
         let id = String(item.bundleID.dropFirst("com.apple.menuextra.".count)).lowercased()
         let label = item.name.trimmingCharacters(in: .whitespacesAndNewlines)
         let raw = label.isEmpty || label.hasPrefix("com.apple.") || label.lowercased() == id ||
@@ -159,6 +172,17 @@ enum ItemPresentation {
         case "controlcenter":
             symbol = "switch.2"
             name = L("Control Center", "控制中心")
+        case _ where isCustomGroup(item):
+            // The suffix identifies a group. Only its snapshot label suggests a symbol.
+            let group = L("Control Center group", "控制中心分组")
+            switch label.lowercased().replacingOccurrences(of: "×", with: "x") {
+            case "circle.grid.2x2", "four circles in a 2x2 grid", "four circles in a 2 by 2 grid", "2x2 网格中的四个圆圈":
+                symbol = "circle.grid.2x2"
+                name = group + L(" (four circles)", "（四个圆圈）")
+            default:
+                symbol = "switch.2"
+                name = raw ? group : group + " · " + label
+            }
         case _ where id.hasPrefix("controlcenter-"):
             symbol = "switch.2"
             name = raw ? L("Control Center widget", "控制中心小组件") : label
@@ -166,6 +190,6 @@ enum ItemPresentation {
             symbol = "menubar.rectangle"
             name = raw ? L("Menu bar control", "菜单栏控制项") : label
         }
-        return (name, NSImage(systemSymbolName: symbol, accessibilityDescription: name) ?? fallback, false)
+        return (name, symbol)
     }
 }

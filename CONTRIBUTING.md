@@ -12,7 +12,7 @@ Describe the shortest steps that reproduce the problem. For a menu item, divider
 
 ## Test and build
 
-**1.4.2** targets macOS 12.0 on Apple silicon and Intel. Use Git and recent Xcode Command Line Tools. From the project root, run the following commands.
+**1.4.2 build 8** targets macOS 12.0 on Apple silicon and Intel. Use Git and recent Xcode Command Line Tools. From the project root, run the following commands.
 
 ```sh
 bash test.sh
