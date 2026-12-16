@@ -7,6 +7,7 @@ final class BadgeCenter {
     private let status: NSStatusItem
     private let drawer: Drawer
     private var appearance: NSKeyValueObservation?
+    private var lastRenderedDark: Bool?
     private var state = BadgeState()
     private lazy var dock = DockBadges { [weak self] values, owners in
         guard let self else { return }
@@ -26,7 +27,7 @@ final class BadgeCenter {
         appearance = status.button?.observe(\.effectiveAppearance) { [weak self] _, _ in
             DispatchQueue.main.async {
                 guard let self, !self.values.isEmpty else { return }
-                self.render()
+                self.render(appearanceOnly: true)
             }
         }
     }
@@ -102,9 +103,16 @@ final class BadgeCenter {
         render()
     }
 
-    private func render() {
+    private func render(appearanceOnly: Bool = false) {
         guard let button = status.button else { return }
         let dark = button.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        // AppKit can temporarily change the appearance while preparing the
+        // status item for another display. Replacing the image on every such
+        // notification would schedule another pass, even for an identical icon.
+        // Check the settled appearance on the next main queue turn. Badge
+        // changes still need to update the image and accessibility details.
+        guard !appearanceOnly || lastRenderedDark != dark else { return }
+        lastRenderedDark = dark
         let total = BadgeTotal.display(values)
         let image = TuckbarMark.menuImage(badge: total, dark: dark)
         let delta = image.size.width - (button.image?.size.width ?? 18)
@@ -112,6 +120,7 @@ final class BadgeCenter {
         let length = total == nil ? NSStatusItem.squareLength : image.size.width + 10
         if status.length != length { status.length = length }
         button.image = image
+        if appearanceOnly { return }
         let details = values.keys.sorted().compactMap { id -> String? in
             guard let name = labels[id], let count = values[id] else { return nil }
             return L("\(name) · \(count) unread", "\(name) \(count) 条未读")

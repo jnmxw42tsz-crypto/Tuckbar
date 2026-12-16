@@ -100,10 +100,14 @@ private final class ClickFixture: NSObject, NSApplicationDelegate, NSMenuDelegat
         }
         guard !sentinel else { report("unexpected command"); return }
         switch command {
-        case "menu", "popover", "secondary", "refuse", "long":
+        case "menu", "popover", "secondary", "refuse", "long", "watch":
             mode = command
             cell.refusesMenu = command == "refuse"
             report("armed \(mode)")
+        case "checkpoint" where mode == "watch" || mode == "refuse":
+            // Acknowledge only after earlier actions on the main queue have
+            // reported. The harness checks the complete ordered transcript.
+            report("checkpoint")
         case "native": item.button?.performClick(nil)
         default: report("unknown command")
         }
@@ -159,6 +163,7 @@ private final class ClickFixture: NSObject, NSApplicationDelegate, NSMenuDelegat
 
     private func showMenu(secondary: Bool) {
         report(secondary ? "secondary" : "primary")
+        if mode == "watch" { return }
         guard menu == nil else { report("duplicate"); return }
         let title = secondary ? "secondary" : "menu"
         let popup = NSMenu(title: title)

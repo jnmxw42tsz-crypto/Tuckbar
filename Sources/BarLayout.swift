@@ -2,6 +2,21 @@ import AppKit
 
 /// Accessibility uses a top-left origin on the main screen, even for a display above it.
 enum BarLayout {
+    enum TemporaryClick { case onIcon, sameRow, outside }
+
+    /// Mouse locations and the verified menu extras both use the top-left
+    /// coordinate space. A badge growing next to the icon can move it sideways.
+    static func temporaryClick(at point: CGPoint, frames: [CGRect]) -> TemporaryClick {
+        guard point.x.isFinite, point.y.isFinite else { return .outside }
+        var sameRow = false
+        for rect in frames where !rect.isEmpty && !rect.isInfinite {
+            let hit = rect.insetBy(dx: -3, dy: -4)
+            if hit.contains(point) { return .onIcon }
+            if point.y >= hit.minY && point.y < hit.maxY { sameRow = true }
+        }
+        return sameRow ? .sameRow : .outside
+    }
+
     static func appKitRect(_ accessibilityFrame: CGRect, primaryTop: CGFloat) -> CGRect {
         CGRect(x: accessibilityFrame.minX, y: primaryTop - accessibilityFrame.maxY,
                width: accessibilityFrame.width, height: accessibilityFrame.height)

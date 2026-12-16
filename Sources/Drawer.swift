@@ -93,9 +93,16 @@ private final class RowButton: NSButton {
     override var canBecomeKeyView: Bool { acceptsFirstResponder && !isHiddenOrHasHiddenAncestor }
     var activate: () -> Void = {}
     var context: (() -> Void)?
+    private(set) var reveal: (() -> Void)?
+    private var revealHelp: String?
     var focusChanged: ((RowButton) -> Void)?
     var keyboardSelection = false { didSet { needsDisplay = true } }
-    private var hovering = false { didSet { needsDisplay = true } }
+    private var hovering = false {
+        didSet {
+            needsDisplay = true
+            if revealHelp != nil, let title = accessibilityLabel() { updateToolTip(title) }
+        }
+    }
     private var tracking: NSTrackingArea?
     private let originalTitle: String
     private let icon = NSImageView(frame: .zero)
@@ -208,10 +215,14 @@ private final class RowButton: NSButton {
             statusDot = nil
         }
         placeIcon(visible?.image == nil ? originalSize : Self.statusSize)
-        if toolTip != title {
-            toolTip = title
-            setAccessibilityLabel(title)
-        }
+        if accessibilityLabel() != title { setAccessibilityLabel(title) }
+        updateToolTip(title)
+    }
+
+    private func updateToolTip(_ title: String) {
+        var text = title
+        if hovering, let revealHelp { text += "\n" + revealHelp }
+        if toolTip != text { toolTip = text }
     }
 
     override func isAccessibilityFocused() -> Bool {
@@ -241,10 +252,28 @@ private final class RowButton: NSButton {
     }
     override func mouseExited(with event: NSEvent) { hovering = false }
     override func rightMouseDown(with event: NSEvent) { (context ?? activate)() }
+
+    func enableReveal(showHelp: Bool, action: @escaping () -> Void) {
+        reveal = action
+        // A numbered button still routes Option-click to the controller's
+        // ambiguity check, without advertising a single-button shortcut.
+        guard showHelp else { return }
+        revealHelp = L("Option-click or press Option+Return or Option+Space to show this app briefly in the menu bar.",
+                       "按住 Option 键，再点按图标、按回车键或空格键，可在顶栏临时显示此应用的原图标。")
+        setAccessibilityHelp(revealHelp)
+    }
+
+    func revealIfRequested(_ event: NSEvent) -> Bool {
+        guard event.modifierFlags.intersection([.command, .control, .option, .shift]) == .option,
+              let reveal else { return false }
+        reveal()
+        return true
+    }
+
     override func mouseDown(with event: NSEvent) {
         if event.modifierFlags.contains(.control) {
             (context ?? activate)()
-        } else {
+        } else if !revealIfRequested(event) {
             super.mouseDown(with: event)
         }
     }
@@ -282,6 +311,7 @@ final class Drawer {
     var didClose: (() -> Void)?
     var didClearCount: ((String) -> Void)?
     var isVisible: Bool { panel.isVisible }
+    var usesInteractiveEvents: Bool { monitorsOutsideClicks }
 
     init() {
         panel.isOpaque = false
@@ -300,10 +330,12 @@ final class Drawer {
 
     func show(_ entries: [DrawerEntry], below anchor: BarAnchor,
               open: @escaping (MenuItemRef, Bool) -> Void,
-              options: @escaping (NSButton) -> Void) {
+              options: @escaping (NSButton) -> Void,
+              reveal: ((MenuItemRef) -> Void)? = nil) {
         if isVisible { close() }
         self.anchor = anchor
-        let content = makeContent(entries, widthLimit: anchor.screen.frame.width - 16, open: open, options: options)
+        let content = makeContent(entries, widthLimit: anchor.screen.frame.width - 16,
+                                  open: open, options: options, reveal: reveal)
         let rect = BarLayout.frame(for: content.frame.size, below: anchor.frame, on: anchor.screen.frame)
         panel.setFrame(rect, display: false)
         panel.contentView = content
@@ -389,7 +421,8 @@ final class Drawer {
 
     private func makeContent(_ entries: [DrawerEntry], widthLimit: CGFloat,
                              open: @escaping (MenuItemRef, Bool) -> Void,
-                             options: @escaping (NSButton) -> Void) -> NSView {
+                             options: @escaping (NSButton) -> Void,
+                             reveal: ((MenuItemRef) -> Void)? = nil) -> NSView {
         let gap: CGFloat = 2
         let pitch: CGFloat = 38
         let itemWidth = pitch * CGFloat(entries.count) - gap
@@ -416,6 +449,9 @@ final class Drawer {
             button.setFrameOrigin(NSPoint(x: CGFloat(index) * pitch, y: 0))
             button.activate = { open(entry.item, false) }
             button.context = { open(entry.item, true) }
+            if let reveal, !entry.item.isSystem {
+                button.enableReveal(showHelp: entry.ordinal == nil) { reveal(entry.item) }
+            }
             button.focusChanged = { [weak self] _ in self?.highlight(nil) }
             icons.addSubview(button)
             buttons.append(button)
@@ -481,8 +517,10 @@ final class Drawer {
     }
 
     private func handleKey(_ event: NSEvent) -> Bool {
-        guard !buttons.isEmpty, event.modifierFlags.intersection([.command, .control, .option]).isEmpty else {
-            return false
+        guard !buttons.isEmpty else { return false }
+        if !event.modifierFlags.intersection([.command, .control, .option]).isEmpty {
+            guard [36, 49, 76].contains(event.keyCode) else { return false }
+            return buttons[highlighted ?? 0].revealIfRequested(event)
         }
         switch event.keyCode {
         case 53:

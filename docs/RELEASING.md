@@ -1,40 +1,61 @@
 # Releasing Tuckbar
 
-**1.4.1 build 6** targets macOS 12.0 and later. Use a Mac with Git and recent Xcode Command Line Tools that can build both `arm64` and `x86_64`. The app and test fixtures declare the same minimum. Test helpers run on the build Mac’s architecture.
+The 1.4.2 release plan is a **GitHub pre-release** with a universal app ZIP and its SHA-256 checksum. Both README files also link to the source archive for the same tag. The app uses an ad hoc signature and has no Developer ID signature or Apple notarization. Explain this in the release notes because macOS may block the download.
 
-**Current release scope is source only.** The [MIT license](../LICENSE) covers Tuckbar’s code, original artwork and packaged app. Keep the copyright and permission notice with each copy. The build includes it in `Contents/Resources/LICENSE`. Local builds use an ad hoc signature. Publishing a GitHub release is a separate manual step.
+## Check the tag and source
 
-## Prepare the source ZIP
+1. Review the files intended for publication, including the [MIT license](../LICENSE), artwork and test fixtures. Keep private test records and signing material out of the commit.
+2. Check the version and build in [Info.plist](../Resources/Info.plist). Keep the bundle identifier stable and increment the build number for a revised binary. The [build 7 desktop checks](COMPATIBILITY.md#tuckbar-142-build-7) apply only to that build.
+3. Tag the reviewed commit `v1.4.2`. Use a clean checkout of that tag on a Mac with Git and recent Xcode Command Line Tools. Keep published tags fixed.
 
-1. Review the files being released, including artwork and test fixtures. Set `CFBundleShortVersionString` to the release version and increment `CFBundleVersion` in [Info.plist](../Resources/Info.plist). Keep the bundle identifier `local.tuckbar.MenuDrawer` stable.
-2. Commit the reviewed changes and create a tag named `v` followed by the exact version. Use a fresh checkout of that tag with no local changes or untracked files. Never move an existing release tag.
-3. From the checkout root, run the following commands.
+Run the following from the checkout root.
 
 ```sh
-tag="v$(plutil -extract CFBundleShortVersionString raw Resources/Info.plist)"
-git show --no-patch --oneline "$tag"
-bash Tools/release.sh source "$tag"
 (
+  set -eu
+  tag=v1.4.2
+  bash Tools/release.sh source "$tag"
   cd "build/releases/Tuckbar-$tag-source"
   shasum -a 256 -c "Tuckbar-$tag-source.zip.sha256"
   cat REVISION.txt
 )
 ```
 
-The [release script](../Tools/release.sh) checks the tag against HEAD, exports the commit with Git and extracts the ZIP. It runs `bash test.sh` and `bash build.sh` on those extracted files. It also compresses and extracts the local app in a temporary directory without launching it. Both copies must pass signature, architecture, metadata and license checks. The source ZIP contains only the tracked project files. The temporary app is discarded.
+The [release script](../Tools/release.sh) checks the tag against the current commit, exports the source and runs the tests and build on the extracted files. It checks a temporary app archive and discards that app. Compare the recorded commit, version, build and deployment target with the candidate.
 
-Keep the ZIP, its SHA-256 file and `REVISION.txt` together. Confirm the recorded commit, build number, architectures and minimum macOS version match the release. For a repeatability check, generate the ZIP again in another clean checkout of the same commit with the same Git version and compare the two files with `cmp`. Existing output directories are never intentionally replaced.
+## Package the ad hoc app
 
-For a quick offline check of the release scripts, run `bash Tests/ReleaseTests.sh`. It creates a private Git fixture, signs a tiny local test executable ad hoc and simulates the distribution tools. A passing test provides no evidence of Apple acceptance.
+Use the verified source ZIP from the preceding step. Start from the same checkout root. The commands create a fresh output folder and leave the installed app untouched.
 
-## Check compatibility before announcing support
+```sh
+(
+  set -eu
+  name=Tuckbar-v1.4.2
+  zip=Tuckbar-1.4.2-macOS-universal.zip
+  cd build/releases
+  mkdir "$name-adhoc"
+  ditto -x -k "$name-source/$name-source.zip" "$name-adhoc"
+  cd "$name-adhoc/$name"
+  bash build.sh
+  ditto -c -k --norsrc --keepParent build/Tuckbar.app "../$zip"
+  ditto -x -k "../$zip" ../verify
+  diff -qr build/Tuckbar.app ../verify/Tuckbar.app
+  cmp LICENSE ../verify/Tuckbar.app/Contents/Resources/LICENSE
+  bash Tools/verify-universal.sh ../verify/Tuckbar.app
+  cd ..
+  shasum -a 256 "$zip" > "$zip.sha256"
+  shasum -a 256 -c "$zip.sha256"
+)
+```
 
-Build the extracted source with `bash build.sh`, then run `bash Tests/Compatibility.sh build/Tuckbar.app`. The diagnostic checks both signatures and deployment targets and reports the mode selected on this Mac. Record native and Rosetta results separately in the [compatibility matrix](COMPATIBILITY.md). A Rosetta pass cannot establish native Intel or older macOS behavior.
+The [bundle check](../Tools/verify-universal.sh) verifies the signatures and deployment targets of both `arm64` and `x86_64` and checks for known screen capture references. The separate `binary` mode of the release script submits a Developer ID build to Apple. The ad hoc procedure above runs locally.
 
-- On macOS 12 through 26, expect `classic`. On Tahoe 26.7 and 26.3.1, test automatic and manual divider placement, then pin an icon inside the group. Check that the tray, pinned apps, system controls and meters remain accessible. If the layout cannot be verified, Tuckbar should keep or restore the originals.
-- On macOS 27 or later, expect `hosted` when the [private interface](../Sources/MenuVisibility.m) is available. Otherwise the diagnostic reports `LIMITED` and exits with status 2. In `mirror` mode, confirm the originals stay visible.
+## Verify and publish
 
-On each test Mac, [open a menu and popover, pause grouping and quit](../CONTRIBUTING.md#check-the-affected-behavior). Record any skipped desktop checks as pending. Keep the [1.3 results](VALIDATION.md) separate.
+- Run the [compatibility check](COMPATIBILITY.md#check-another-build) against the app extracted from the final ZIP. Repeat the affected desktop checks on that build. Record native and Rosetta results separately.
+- Test an upgrade with the previous version closed. Confirm the new copy opens, preferences survive and the original icons return on quit. If macOS requests access again, follow the [permission troubleshooting steps](../README.md#troubleshooting).
+- Create a GitHub pre-release for the reviewed tag. Attach only `Tuckbar-1.4.2-macOS-universal.zip` and `Tuckbar-1.4.2-macOS-universal.zip.sha256`. Describe the supported modes and any untested cases. Check both README files against the asset names and tag.
+- After publication, download both assets into a fresh folder and verify the checksum there. Compare the downloaded ZIP with the reviewed copy. Check the tag’s source archive separately. A successful checksum check leaves first launch from a browser download to be tested.
 
 ## Compare two builds on one Mac
 
@@ -99,5 +120,3 @@ Use two approved signed candidates with increasing build numbers, the same team,
 | Upgrade in place | Replace the closed app with the second build at the same path. Reopen it and record whether macOS asks for access again. | Pending |
 | Check recovery | If prompted again, confirm the installed copy and follow the [permission troubleshooting steps](../README.md#troubleshooting). Confirm grouping resumes. If access persisted, record that outcome. | Pending |
 | Check compatibility | Complete the [manual functional checks](../CONTRIBUTING.md#check-the-affected-behavior) on the upgraded build. Record any unsupported cases. | Pending |
-
-A consistent identity helps identify updates, but permission continuity needs a live check. Keep the public release source-only until the maintainer reviews these results.

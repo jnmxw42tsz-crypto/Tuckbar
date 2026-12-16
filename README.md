@@ -2,7 +2,8 @@
 <h1 align="center">Tuckbar</h1>
 <p align="center">Open your Mac’s menu bar icons in a second row.</p>
 <p align="center"><strong>English</strong> · <a href="README.zh-CN.md">简体中文</a></p>
-<p align="center"><strong><a href="https://github.com/jnmxw42tsz-crypto/Tuckbar/releases/download/v1.4.1/Tuckbar-1.4.1-macOS-universal.zip">Download Tuckbar 1.4.1 for macOS (ZIP, 2.2 MiB)</a></strong> · <a href="https://github.com/jnmxw42tsz-crypto/Tuckbar/releases/tag/v1.4.1">Pre-release notes</a> · <a href="https://github.com/jnmxw42tsz-crypto/Tuckbar/releases/download/v1.4.1/Tuckbar-1.4.1-macOS-universal.zip.sha256">SHA-256 checksum</a></p>
+
+<p align="center"><strong><a href="https://github.com/jnmxw42tsz-crypto/Tuckbar/releases/download/v1.4.2/Tuckbar-1.4.2-macOS-universal.zip">Download Tuckbar 1.4.2 for macOS (ZIP)</a></strong> · <a href="https://github.com/jnmxw42tsz-crypto/Tuckbar/releases/tag/v1.4.2">Pre-release notes</a> · <a href="https://github.com/jnmxw42tsz-crypto/Tuckbar/releases/download/v1.4.2/Tuckbar-1.4.2-macOS-universal.zip.sha256">SHA-256 checksum</a> · <a href="https://github.com/jnmxw42tsz-crypto/Tuckbar/archive/refs/tags/v1.4.2.zip">Source code (ZIP)</a></p>
 
 ![The tray above six sample icons and a settings button. The same example count appears on the tray and chat icon.](docs/preview.svg)
 
@@ -10,18 +11,18 @@
 
 Tuckbar groups extra menu bar icons behind a single button. Click it to open a second row, then click an icon to open the app’s own menu or popover. Live meters such as iStat Menus stay in the system bar.
 
-The universal build targets **macOS 12 Monterey and later** on Apple silicon and Intel. Native and Rosetta startup checks passed on macOS 27.2.1. [See the compatibility matrix](docs/COMPATIBILITY.md) for the desktop checks still needed on Tahoe, earlier systems and Intel hardware.
+The universal build targets **macOS 12 Monterey and later** on Apple silicon and Intel. See the [compatibility notes](docs/COMPATIBILITY.md) for test coverage.
 
 ## Install and grant access
 
-[Download the universal ZIP](https://github.com/jnmxw42tsz-crypto/Tuckbar/releases/download/v1.4.1/Tuckbar-1.4.1-macOS-universal.zip) to get `Tuckbar.app`. No Xcode or compilation is required.
+[Download the Tuckbar 1.4.2 universal ZIP](https://github.com/jnmxw42tsz-crypto/Tuckbar/releases/download/v1.4.2/Tuckbar-1.4.2-macOS-universal.zip). The archive contains `Tuckbar.app`. You can run it without installing Xcode or compiling the source.
 
 > [!IMPORTANT]
 > This pre-release uses an ad hoc signature. It has no Developer ID signature or Apple notarization, so macOS may block it. [Apple’s guide to opening downloaded apps](https://support.apple.com/en-us/102445)
 
 1. Quit any older copy of Tuckbar and pause other menu bar managers.
 2. Double-click the ZIP, drag `Tuckbar.app` to **Applications**, then open it from there.
-3. Grant **Accessibility** access to **Tuckbar** when prompted. Click the three dots over a tray in the menu bar to open the second row. Tuckbar has no permanent Dock icon.
+3. Grant **Tuckbar** Accessibility access when prompted. macOS may ask again after an update. Click the tray with three dots in the menu bar to open the second row. Tuckbar has no permanent Dock icon.
 
 | macOS | Where to grant access |
 | --- | --- |
@@ -41,7 +42,7 @@ Tuckbar positions the divider automatically. Right-click the tray to see how man
 2. Hold Command and drag the vertical line to the right of the icons to hide. Keep the tray, pinned apps, system controls and meters to its right.
 3. Choose **Resume Hiding**. To reset the position later, choose **Place Divider Automatically**.
 
-**On macOS 27 or later**, Tuckbar uses the system’s [private menu bar interface](Sources/MenuVisibility.m) when available. If it’s unavailable, the second row mirrors supported buttons and leaves the originals visible.
+**On macOS 27 or later**, Tuckbar can hide icons by app through the system’s [private menu bar interface](Sources/MenuVisibility.m). In this **hosted mode**, you can temporarily return a single app’s icon to the menu bar. If the interface is unavailable, the second row mirrors supported buttons and the originals stay visible.
 
 ## Use the second row
 
@@ -51,9 +52,19 @@ Tuckbar positions the divider automatically. Right-click the tray to see how man
 | Open an item | Click the icon. Right-click or Control-click requests a secondary menu if supported. |
 | Navigate a long row | Scroll or use ←, →, Tab and Shift-Tab. Press Return or Space to activate. |
 | Open options | Right-click the tray or click the sliders at the end of the row. |
-| Reach a menu that opened offscreen | Choose **Show All Items**, use the original icon, then choose **Resume Hiding**. |
+| Show one original icon temporarily | In hosted mode, Option-click the icon in the row. With the keyboard, select it and press Option+Return or Option+Space. |
 | Start with your Mac | On macOS 13 or later, enable **Open at Login** in the tray menu. |
 | Stop grouping | Choose **Quit Tuckbar** to release the original icons. |
+
+### Show one original icon in the menu bar
+
+In version 1.4.2, you can temporarily show one app’s original icon on macOS 27 in hosted mode. If a menu doesn’t appear, **Option-click the app’s icon in the second row**, then click the original in the menu bar. Other hidden icons stay tucked away, and your **Keep in Menu Bar** choices stay the same.
+
+When an app explicitly reports that it doesn’t support a click or right-click, Tuckbar tries to show the original icon automatically. You still click it yourself. If left alone, the icon hides again after about 12 seconds. Clicking it extends the timer to about 30 seconds. Clicking elsewhere, choosing a menu item or reopening the row hides it sooner.
+
+Tuckbar needs to verify that the app has a single menu bar button and that there’s space for it. System controls and apps with multiple buttons don’t support this shortcut. It’s also unavailable in divider mode on macOS 12 through 26. If Tuckbar can’t show just that icon, it won’t switch to **Show All Items**.
+
+**Custom Control Center groups** can lose their clickable button when macOS hides them. To use the original group in that case, choose **Show All Items** from the tray menu. Other hidden items also return until you choose **Resume Hiding**.
 
 ## Live icons and unread counts
 
@@ -61,22 +72,22 @@ Tuckbar positions the divider automatically. Right-click the tray to see how man
 
 The tray counts each [supported messaging app](Sources/BadgeTotal.swift) in the row once. Totals above 99 display as `99+`. WeChat can provide a number through the menu button or Dock badge. After a positive Dock reading, Tuckbar uses the Dock for that running instance. A dot alone adds zero. ChatGPT and Codex never add to the total.
 
-In [1.4.1 testing](docs/COMPATIBILITY.md), a temporary button supplied live changes from clear to blue to red and back to clear. A real WeChat number also reached an isolated row once. Real ChatGPT blue-dot and WeChat dot-only transitions remain unverified. Use **Keep in Menu Bar** if seeing the original indicator matters.
+Some apps provide only a static icon or a number. If you need to see an app’s own notification dot or live status at all times, choose **Keep in Menu Bar**.
 
 ## Access and privacy
 
-Accessibility lets Tuckbar identify buttons, read available labels, images and counts, and request the action you click. It observes clicks to dismiss the row and handle the clock. On macOS 12 through 26, the divider check uses only the window level and bounds of status items. Tuckbar uses no screen recording or screenshots. It processes these signals locally, without opening conversations or uploading data.
+Accessibility lets Tuckbar identify buttons, read available labels, images and counts, and request the action you click. It observes mouse presses and releases to dismiss the row, hide a temporary icon again and handle the clock. On macOS 12 through 26, the divider check uses only the window level and bounds of status items. Tuckbar uses no screen recording or screenshots. It processes these signals locally, without opening conversations or uploading data.
 
 ## Troubleshooting
 
-- **macOS says the app requires a newer version.** Version 1.3 required macOS 27. Install the universal 1.4.1 build above and open the new copy in Applications. On macOS 12–26 the app selects divider mode.
+- **macOS says the app requires a newer version.** Check that you opened the universal build in Applications. Tuckbar requires macOS 12 or later and uses divider mode on macOS 12 through 26.
 - **Tuckbar still asks for access.** Confirm you opened the installed copy. Toggle its permission off and on. If needed, remove only the old Tuckbar entry and add `/Applications/Tuckbar.app` again.
 - **An icon is missing.** Choose **Show All Items** and check the app’s own icon preference. Where available, check **System Settings → Menu Bar → Allow in the Menu Bar**. Choose **Resume Hiding** to rescan.
 - **An icon still appears in both rows.** On macOS 12 through 26, right-click the tray and choose **Place Divider Automatically**. If the problem persists, **Copy Hiding Status** copies just the app and macOS versions, the placement result and icon totals. No screenshot is needed. On newer systems, **Second row · Originals visible** indicates mirror mode.
 
 ## Build from source
 
-Use a Mac with Git and recent Xcode Command Line Tools. Download and extract the source ZIP or clone the repository. Open Terminal in the folder containing `build.sh` and run the following commands.
+Use a Mac with Git and recent Xcode Command Line Tools. [Download the 1.4.2 source ZIP](https://github.com/jnmxw42tsz-crypto/Tuckbar/archive/refs/tags/v1.4.2.zip) and extract it, or check out the `v1.4.2` tag. In Terminal, open the folder containing `build.sh` and run the following commands.
 
 ```sh
 bash test.sh

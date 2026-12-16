@@ -17,32 +17,47 @@ enum MenuAccess {
 
     static func pressDirectly(_ item: MenuItemRef, secondary: Bool, ticket: Progress, uniqueID: Bool,
                               completion: @escaping @MainActor (Bool) -> Void) {
+        attemptDirectPress(item, secondary: secondary, ticket: ticket, uniqueID: uniqueID) {
+            completion($0 == .handled)
+        }
+    }
+
+    /// A reply can wait on the main queue past cancellation or the watchdog.
+    /// A late refusal must never authorize a new action on the user's behalf.
+    static func reply(_ result: DirectPressResult, ticket: Progress, deadline: DispatchTime,
+                      now: DispatchTime = .now()) -> DirectPressResult? {
+        guard !ticket.isCancelled else { return nil }
+        return result == .unsupported && now >= deadline ? .refused : result
+    }
+
+    static func attemptDirectPress(_ item: MenuItemRef, secondary: Bool, ticket: Progress, uniqueID: Bool,
+                                   completion: @escaping @MainActor (DirectPressResult) -> Void) {
         // The main queue's watchdog may itself be delayed. Never send a
         // queued action after its original deadline, even in that case.
         let deadline = DispatchTime.now() + pressTimeout
         let current = { !ticket.isCancelled && DispatchTime.now() < deadline }
-        let finish: (Bool) -> Void = { handled in
+        let finish: (DirectPressResult) -> Void = { result in
             DispatchQueue.main.async {
-                if !ticket.isCancelled { completion(handled) }
+                if let value = reply(result, ticket: ticket, deadline: deadline) { completion(value) }
             }
         }
         clicks.async {
-            guard current() else { finish(false); return }
+            guard current() else { finish(.refused); return }
             let first = MenuItems.press(item, secondary: secondary, uniqueID: uniqueID, shouldProceed: current)
             guard item.classic == nil, first.canRefresh(item, uniqueID: uniqueID), current() else {
-                finish(first == .handled)
+                finish(first)
                 return
             }
             // Only discovery touches the shared host snapshot. The filter
             // stays in place, and a replacement never gets a second retry.
             queue.async {
                 guard current(), let replacement = MenuItems.replacement(for: item, shouldProceed: current),
-                      current() else { finish(false); return }
+                      current() else { finish(.stale); return }
                 clicks.async {
-                    guard current() else { finish(false); return }
+                    guard current() else { finish(.stale); return }
                     let result = MenuItems.press(replacement, secondary: secondary, verifyIdentity: true,
                                                  shouldProceed: current)
-                    finish(result == .handled)
+                    finish(result)
                 }
             }
         }

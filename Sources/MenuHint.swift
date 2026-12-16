@@ -18,9 +18,29 @@ final class MenuHint {
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient, .ignoresCycle]
     }
 
-    func showUnavailable(name: String, below anchor: BarAnchor) {
-        present(L("\(name) doesn’t support this action here. Right-click Tuckbar and choose Show All Items to use the original.",
-                  "「\(name)」不支持直接打开。右键点按 Tuckbar，选择“显示所有项目”可使用原图标。"), below: anchor)
+    func showUnavailable(name: String, canReveal: Bool, below anchor: BarAnchor) {
+        if canReveal {
+            present(L("To use the original icon, hold Option and click \(name) in the second row.",
+                      "按住 ⌥ Option 点第二排里的「\(name)」，可临时显示它的顶栏图标。"), below: anchor)
+        } else {
+            present(L("Couldn’t open \(name) from the second row.",
+                      "这次未能从第二排打开「\(name)」。"), below: anchor)
+        }
+    }
+
+    func showTemporary(name: String, below anchor: BarAnchor) {
+        present(L("Click \(name) in the menu bar. It will hide again automatically.",
+                  "请点顶栏里的「\(name)」原图标，用完会自动收起。"), below: anchor)
+    }
+
+    func showMissing(name: String, below anchor: BarAnchor) {
+        present(L("Couldn’t show \(name) on its own.",
+                  "无法单独显示「\(name)」，已取消临时显示。"), below: anchor)
+    }
+
+    func showReturnPending(below anchor: BarAnchor) {
+        present(L("macOS hasn’t hidden the temporary icon yet. Tuckbar will retry.",
+                  "系统暂时未能收回临时图标，Tuckbar 会自动重试。"), below: anchor)
     }
 
     private func present(_ text: String, below anchor: BarAnchor) {

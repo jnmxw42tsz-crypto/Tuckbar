@@ -10,6 +10,22 @@ enum BarGeometryTests {
         }
 
         let main = CGRect(x: 0, y: 0, width: 1512, height: 982)
+        let original = CGRect(x: 1080, y: 1, width: 24, height: 24)
+        let shiftedIcon = original.offsetBy(dx: -30, dy: 0)
+        let replica = original.offsetBy(dx: -1600, dy: -900)
+        func click(_ point: CGPoint, _ frames: [CGRect], _ result: BarLayout.TemporaryClick) {
+            precondition(BarLayout.temporaryClick(at: point, frames: frames) == result)
+            checks += 1
+        }
+        let movedClick = CGPoint(x: shiftedIcon.midX, y: shiftedIcon.midY)
+        click(movedClick, [original], .sameRow)
+        click(movedClick, [shiftedIcon], .onIcon)
+        click(CGPoint(x: 1078, y: 2), [original], .onIcon)
+        click(CGPoint(x: 1082, y: 62), [original], .outside)
+        click(CGPoint(x: replica.midX, y: replica.midY), [original, replica], .onIcon)
+        click(CGPoint(x: replica.minX - 12, y: replica.midY), [original, replica], .sameRow)
+        click(.zero, [.zero, .null, .infinite], .outside)
+        click(CGPoint(x: CGFloat.nan, y: 9), [original], .outside)
         let upper = CGRect(x: -469, y: 982, width: 2560, height: 1440)
         func convert(_ rect: CGRect) -> CGRect {
             BarLayout.appKitRect(rect, primaryTop: main.maxY)

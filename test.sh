@@ -18,10 +18,15 @@ xcrun swiftc "${flags[@]}" Sources/BarInventory.swift Sources/BarPolicy.swift Te
 "$out/inventory"
 xcrun swiftc "${flags[@]}" Sources/BarPolicy.swift Tests/ProbeTests.swift -o "$out/probes"
 "$out/probes"
+cat Sources/Visibility.swift Tests/TemporaryVisibilityTests.swift > "$out/TemporaryVisibility.swift"
+xcrun swiftc "${flags[@]}" Sources/BarPolicy.swift "$out/TemporaryVisibility.swift" -o "$out/temporary-visibility"
+"$out/temporary-visibility"
 xcrun swiftc "${flags[@]}" Sources/BarPolicy.swift Sources/BadgeTotal.swift Sources/DockBadges.swift Tests/BadgeTests.swift -o "$out/badges"
 "$out/badges"
 xcrun swiftc "${flags[@]}" Sources/BadgeTotal.swift Sources/DockBadges.swift Tests/BadgeStateTests.swift -o "$out/badge-state"
 "$out/badge-state"
+xcrun swiftc "${flags[@]}" Sources/BadgeTotal.swift Sources/BadgeCenter.swift Tests/AppearanceRegression.swift -o "$out/appearance"
+"$out/appearance"
 menu_sources=(Sources/BarPolicy.swift Sources/BarInventory.swift Sources/BadgeTotal.swift Sources/DockBadges.swift
               Sources/MenuItems.swift Sources/ClassicMenuItems.swift Sources/MenuAccess.swift)
 xcrun swiftc "${flags[@]}" "${menu_sources[@]}" Tests/DirectPressTests.swift -o "$out/direct-press"

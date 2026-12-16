@@ -4,12 +4,15 @@ import ApplicationServices
 /// Only a confirmed invalid handle can start a fresh lookup. A modal menu
 /// can hold its action callback until dismissal, making a timeout ambiguous.
 enum DirectPressResult {
-    case handled, stale, refused
+    case handled, stale, refused, unsupported
 
+    /// These errors describe the requested action only after dispatch.
+    /// A failed identity check or action-list read cannot establish support.
     static func action(_ result: AXError) -> Self {
         switch result {
         case .success, .cannotComplete: return .handled
         case .invalidUIElement: return .stale
+        case .actionUnsupported, .notImplemented: return .unsupported
         default: return .refused
         }
     }
@@ -19,7 +22,7 @@ enum DirectPressResult {
     /// cannot be read, the original one-shot request is still available.
     static func secondaryRefusal(_ result: AXError, actions: [String]?) -> Self? {
         if result == .invalidUIElement { return .stale }
-        if result == .success, let actions, !actions.contains(kAXShowMenuAction) { return .refused }
+        if result == .success, let actions, !actions.contains(kAXShowMenuAction) { return .unsupported }
         return nil
     }
 
@@ -427,26 +430,27 @@ enum MenuItems {
                 guard id == (system ? item.bundleID : item.identifier) else { return .stale }
             }
         }
-        if secondary {
+        func perform(_ action: String) -> DirectPressResult {
             guard shouldProceed(), !owner.isTerminated else { return .refused }
-            var names: CFArray?
-            let timeout = AXUIElementSetMessagingTimeout(item.button, 0.12)
-            guard timeout == .success else { return timeout == .invalidUIElement ? .stale : .refused }
-            let result = AXUIElementCopyActionNames(item.button, &names)
-            if let refusal = DirectPressResult.secondaryRefusal(result, actions: names as? [String]) {
-                return refusal
+            if action == kAXShowMenuAction {
+                var names: CFArray?
+                let timeout = AXUIElementSetMessagingTimeout(item.button, 0.12)
+                guard timeout == .success else { return timeout == .invalidUIElement ? .stale : .refused }
+                let result = AXUIElementCopyActionNames(item.button, &names)
+                if let refusal = DirectPressResult.secondaryRefusal(result, actions: names as? [String]) {
+                    return refusal
+                }
             }
-        }
-        let configured = AXUIElementSetMessagingTimeout(item.button, 0.45)
-        guard configured == .success else { return configured == .invalidUIElement ? .stale : .refused }
-        let action = secondary ? kAXShowMenuAction : kAXPressAction
-        guard shouldProceed(), !owner.isTerminated else { return .refused }
-        var result = AXUIElementPerformAction(item.button, action as CFString)
-        if !secondary && result == .actionUnsupported {
+            let configured = AXUIElementSetMessagingTimeout(item.button, 0.45)
+            guard configured == .success else { return configured == .invalidUIElement ? .stale : .refused }
             guard shouldProceed(), !owner.isTerminated else { return .refused }
-            result = AXUIElementPerformAction(item.button, kAXShowMenuAction as CFString)
+            return .action(AXUIElementPerformAction(item.button, action as CFString))
         }
-        return .action(result)
+        if secondary { return perform(kAXShowMenuAction) }
+        let primary = perform(kAXPressAction)
+        // Only a definite lack of support permits trying the distinct
+        // menu action. A modal timeout can mean the press already succeeded.
+        return primary == .unsupported ? perform(kAXShowMenuAction) : primary
     }
 
     static func ownButtonFrames() -> [CGRect] {
@@ -699,5 +703,63 @@ extension MenuItems {
             if !app.isTerminated { result.append(contentsOf: batch) }
         }
         return result
+    }
+}
+
+extension MenuItems {
+    static func canIsolate(_ item: MenuItemRef) -> Bool {
+        guard item.classic == nil, MenuBarPins.canPin(item.bundleID), AXIsProcessTrusted() else { return false }
+        let buttons = supplementaryItems(for: [item.pid: item.bundleID], skipping: [],
+                                         budget: 0.28, requireComplete: true)
+        guard buttons.count == 1, let button = buttons.first else { return false }
+        // Hosted AXButtons and owner AXMenuExtras need not use the same handle.
+        // With a single extra, a missing identifier is safe for display only.
+        return button.sameElement(as: item) || button.identifier.isEmpty ||
+               item.identifier.isEmpty || button.identifier == item.identifier
+    }
+
+    static func temporaryConflict(for item: MenuItemRef, keepingHidden hidden: Set<String>) -> Bool {
+        let windows = bars()
+        guard hasLiveBar(in: windows) else { return false }
+        return conflicts(in: windows, with: item, hidden: hidden)
+    }
+
+    private static func conflicts(in windows: [Bar], with item: MenuItemRef, hidden: Set<String>) -> Bool {
+        let owners = hostCounts(in: windows)
+        guard owners[item.pid] == 1 else { return true }
+        for pid in owners.keys where pid != item.pid {
+            if let id = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier,
+               hidden.contains(id) || id == item.bundleID { return true }
+        }
+        return false
+    }
+
+    /// Read only the requested app's button and host membership. Never
+    /// rebuild the catalog or treat an inactive duplicate as a real slot.
+    static func temporaryFrames(for item: MenuItemRef, keepingHidden hidden: Set<String>) -> [CGRect] {
+        guard !hidden.contains(item.bundleID), AXIsProcessTrusted(),
+              let owner = candidate(item.pid), owner.bundleIdentifier == item.bundleID else { return [] }
+        let windows = bars()
+        guard hasLiveBar(in: windows), !conflicts(in: windows, with: item, hidden: hidden) else { return [] }
+        let buttons = windows.flatMap(\.buttons)
+        var result: [CGRect] = []
+        for entry in buttons where entry.pid == item.pid && !entry.frame.isEmpty && !entry.frame.isInfinite {
+            let button: AXUIElement
+            if entry.placeholder {
+                guard let hit = extraAt(entry.frame, pid: item.pid) else { continue }
+                button = hit
+            } else {
+                button = entry.element
+            }
+            guard let fields = read(button, [kAXRoleAttribute, kAXIdentifierAttribute], timeout: 0.09),
+                  let role = fields[0] as? String, role == kAXButtonRole || role == kAXMenuBarItemRole else { continue }
+            let id = (fields[1] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            // The host button and the app's AXMenuExtra can be distinct.
+            // Both represent the sole slot of a single verified owner.
+            guard CFEqual(button, item.button) || item.identifier.isEmpty || id.isEmpty || id == item.identifier
+            else { continue }
+            result.append(entry.frame)
+        }
+        return owner.isTerminated ? [] : distinctFrames(result)
     }
 }

@@ -1,33 +1,48 @@
 import AppKit
 
-/// One temporary visibility request is active at a time. Stage its replacement
-/// first, so a change in running apps doesn't flash every icon in the bar.
+/// Stage a replacement before invalidating the active filter so the menu
+/// bar never has to be released between two visibility requests.
 @MainActor
 final class Visibility {
+    private enum Change { case apply, reveal, hideAgain }
+
     private struct Request {
         let handle: TBMenuVisibility
+        let change: Change
         let allowlist: Set<String>
         var hidden: Set<String>
         var completion: (Bool) -> Void
+    }
+
+    /// Remember the exact filter from before the click. A newly launched
+    /// app must not be admitted just because the user opened one icon.
+    private struct Baseline {
+        let bundle: String
+        let allowlist: Set<String>
+        let hidden: Set<String>
     }
 
     private var active: TBMenuVisibility?
     private var activeAllowlist: Set<String>?
     private var pending: Request?
     private var timeout: DispatchWorkItem?
+    private var baseline: Baseline?
     private(set) var hidden: Set<String> = []
 
     var isFiltering: Bool { active != nil }
+    var temporaryBundle: String? { baseline?.bundle }
 
     private func discardPending() {
         timeout?.cancel()
         timeout = nil
-        pending?.handle.invalidate()
+        let previous = pending
         pending = nil
+        previous?.handle.invalidate()
     }
 
     func restore() {
         discardPending()
+        baseline = nil
         active?.invalidate()
         active = nil
         activeAllowlist = nil
@@ -35,6 +50,7 @@ final class Visibility {
     }
 
     func apply(_ requested: Set<String>, keeping pins: MenuBarPins, completion: @escaping (Bool) -> Void) {
+        baseline = nil
         let ownID = Bundle.main.bundleIdentifier ?? "local.tuckbar.MenuDrawer"
         let running = Set(NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier))
         let plan = pins.filter(requested: requested, running: running, ownID: ownID)
@@ -53,7 +69,7 @@ final class Visibility {
         allowed.insert(ProcessInfo.processInfo.processName)
         // The newest caller owns the completion, but repeated identical calls
         // must not restart the host operation or extend the original deadline.
-        if pending?.allowlist == allowed {
+        if pending?.change == .apply, pending?.allowlist == allowed {
             pending?.hidden = targets
             pending?.completion = completion
             return
@@ -64,12 +80,45 @@ final class Visibility {
             completion(true)
             return
         }
+        stage(.apply, allowed: allowed, hidden: targets, completion: completion)
+    }
+
+    func revealTemporarily(_ id: String, completion: @escaping (Bool) -> Void) {
+        guard baseline == nil, pending == nil, isFiltering, let allowed = activeAllowlist,
+              hidden.contains(id), !allowed.contains(id), MenuBarPins.canPin(id),
+              TBMenuVisibility.supported, AXIsProcessTrusted() else {
+            completion(false)
+            return
+        }
+        baseline = Baseline(bundle: id, allowlist: allowed, hidden: hidden)
+        // Even if this is the last hidden app, keep a live filter. Releasing
+        // the host could also expose system items or newly registered apps.
+        stage(.reveal, allowed: allowed.union([id]), hidden: hidden.subtracting([id]), completion: completion)
+    }
+
+    func endTemporaryReveal(completion: @escaping (Bool) -> Void) {
+        guard let baseline else { completion(true); return }
+        if pending?.change == .reveal {
+            // The original filter is still active.
+            discardPending()
+            self.baseline = nil
+            completion(true)
+            return
+        }
+        if pending?.change == .hideAgain {
+            pending?.completion = completion
+            return
+        }
+        guard TBMenuVisibility.supported, AXIsProcessTrusted() else { completion(false); return }
+        stage(.hideAgain, allowed: baseline.allowlist, hidden: baseline.hidden, completion: completion)
+    }
+
+    private func stage(_ change: Change, allowed: Set<String>, hidden: Set<String>,
+                       completion: @escaping (Bool) -> Void) {
         let next = TBMenuVisibility()
-        pending = Request(handle: next, allowlist: allowed, hidden: targets, completion: completion)
+        pending = Request(handle: next, change: change, allowlist: allowed, hidden: hidden, completion: completion)
         let expiry = DispatchWorkItem { [weak self, weak next] in
-            guard let self, let next, self.pending?.handle === next, let pending = self.pending else { return }
-            self.restore()
-            pending.completion(false)
+            if let next { self?.finish(next, success: false) }
         }
         timeout = expiry
         DispatchQueue.main.asyncAfter(deadline: .now() + 2.5, execute: expiry)
@@ -77,23 +126,32 @@ final class Visibility {
             // The Objective-C bridge always delivers this block on the main
             // queue, even if the menu host calls back on another thread.
             MainActor.assumeIsolated {
-                guard let self, let next, let request = self.pending, request.handle === next else { return }
-                self.timeout?.cancel()
-                self.timeout = nil
-                self.pending = nil
-                guard error == nil, AXIsProcessTrusted() else {
-                    next.invalidate()
-                    self.restore()
-                    request.completion(false)
-                    return
-                }
-                let previous = self.active
-                self.active = next
-                self.activeAllowlist = request.allowlist
-                self.hidden = request.hidden
-                previous?.invalidate()
-                request.completion(true)
+                if let next { self?.finish(next, success: error == nil && AXIsProcessTrusted()) }
             }
         }
+    }
+
+    private func finish(_ next: TBMenuVisibility, success: Bool) {
+        guard let request = pending, request.handle === next else { return }
+        timeout?.cancel()
+        timeout = nil
+        pending = nil
+        guard success else {
+            next.invalidate()
+            switch request.change {
+            case .apply: restore()
+            case .reveal: baseline = nil
+            case .hideAgain: break // Keep the restricted filter and baseline for a retry.
+            }
+            request.completion(false)
+            return
+        }
+        let previous = active
+        active = next
+        activeAllowlist = request.allowlist
+        hidden = request.hidden
+        if request.change == .hideAgain { baseline = nil }
+        previous?.invalidate()
+        request.completion(true)
     }
 }

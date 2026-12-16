@@ -47,9 +47,22 @@ bash Tests/Integration/run.sh --run "$qa" all
 | --- | --- |
 | `Controller` | A first button delayed by 12 seconds, adding, removing and restoring a second button while hidden, live icon updates, display placement, pinning, relaunch, pause and resume |
 | `Artwork` | Changes to images exposed by the synthetic menu items |
-| `Click` | Primary and secondary actions, menus, popovers, slow responses and refused actions |
+| `Click` | Primary and secondary actions, menus, popovers and slow responses. Use the option below to check refusals. |
 
 The click helpers and the primary artwork helper request a position near the right edge in their own settings. This gives them a better chance of receiving real controls on a crowded display. Click checks require two distinct, nonoverlapping controls before hiding and again after restoration. An unresolved slot alone is insufficient.
+
+### Check temporary access to one app
+
+Use the verified Click test build above. For this test, use a private test directory under Applications. A helper in a temporary folder may be able to register its icon before filtering but get no slot back during a selective reveal. The availability check does not start helpers or ask for permissions.
+
+```sh
+"$qa/TuckbarClickQA.app/Contents/MacOS/TuckbarClickQA" --check-availability
+TUCKBAR_CHECK_TEMPORARY_ICON=only bash Tests/Integration/run.sh --run "$qa" Click
+```
+
+The focused run hides two disposable icons. One is deliberately absent from the drawer catalog. It checks cancellation, Option-click, the idle return, a primary refusal supplied at the controller boundary, and a real secondary refusal from a fixture with no menu action. It requires three consecutive complete host readings at each expected layout and checks the helpers for unintended actions. The fixture receives events through the transparent drawer buttons. No pointer movement or real desktop click is required. The visible feedback panel and outside-click monitoring are disabled during this isolated check.
+
+Use `TUCKBAR_CHECK_TEMPORARY_ICON=1` to run these checks after the normal Click suite.
 
 ### Check an already running app on a crowded bar
 

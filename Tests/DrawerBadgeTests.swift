@@ -2,7 +2,10 @@ import AppKit
 
 // Compile together with Drawer.swift as one source to exercise its private
 // content builder without showing the panel or installing event monitors.
-struct MenuItemRef { let bundleID: String }
+struct MenuItemRef {
+    let bundleID: String
+    var isSystem: Bool { bundleID.hasPrefix("com.apple.menuextra.") }
+}
 struct DrawerEntry {
     let item: MenuItemRef
     let icon: NSImage
@@ -20,10 +23,70 @@ enum DrawerBadgeTests {
         drawer.checkIconGeometry()
         drawer.checkBadges()
         drawer.checkStatusSequence()
+        drawer.checkTemporaryReveal()
     }
 }
 
 private extension Drawer {
+    func checkTemporaryReveal() {
+        let ids = ["example.first", BadgeState.weChat, "com.apple.menuextra.clock", "example.first"]
+        let entries = ids.enumerated().map { index, id in
+            DrawerEntry(item: MenuItemRef(bundleID: id), icon: NSImage(size: NSSize(width: 18, height: 18)),
+                        isApplicationIcon: false, title: "Item \(index)", ordinal: id == ids[0] ? (index == 0 ? 1 : 2) : nil)
+        }
+        // Dispatch only to this offscreen row. No event enters the application queue.
+        @MainActor func key(_ code: UInt16, _ flags: NSEvent.ModifierFlags = .option) -> Bool {
+            handleKey(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags,
+                                       timestamp: 0, windowNumber: 0, context: nil, characters: "",
+                                       charactersIgnoringModifiers: "", isARepeat: false, keyCode: code)!)
+        }
+        func mouse(_ flags: NSEvent.ModifierFlags, type: NSEvent.EventType = .leftMouseDown) -> NSEvent {
+            NSEvent.mouseEvent(with: type, location: .zero, modifierFlags: flags, timestamp: 0,
+                               windowNumber: 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+        }
+        var opened = [String](), secondary = [String](), revealed = [String]()
+        var settings = 0
+        panel.contentView = makeContent(entries, widthLimit: 500, open: { item, context in
+            if context { secondary.append(item.bundleID) } else { opened.append(item.bundleID) }
+        }, options: { _ in settings += 1 }, reveal: { revealed.append($0.bundleID) })
+        let target = buttons[1]
+        let help = target.accessibilityHelp() ?? ""
+        precondition(help.contains("Option") && help.contains("Return") && help.contains("Space"))
+        let hover = NSEvent.enterExitEvent(with: .mouseEntered, location: .zero, modifierFlags: [], timestamp: 0,
+                                           windowNumber: 0, context: nil, eventNumber: 0, trackingNumber: 0, userData: nil)!
+        target.mouseEntered(with: hover)
+        updateBadges([ids[1]: "4"])
+        let title = "Item 1 · 4 unread messages"
+        precondition(target.toolTip == title + "\n" + help && target.accessibilityLabel() == title)
+        target.mouseExited(with: hover)
+        precondition(target.toolTip == title && target.accessibilityHelp() == help)
+        target.mouseDown(with: mouse(.option))
+        target.mouseDown(with: mouse([.control, .option]))
+        target.rightMouseDown(with: mouse(.option, type: .rightMouseDown))
+        precondition(revealed == [ids[1]] && opened.isEmpty && secondary == [ids[1], ids[1]])
+        highlight(1)
+        precondition(key(36) && key(49) && key(76))
+        precondition(!key(36, [.command, .option]) && !key(49, [.control, .option]) && !key(124))
+        precondition(highlighted == 1 && key(36, []) && opened == [ids[1]])
+        highlight(2)
+        precondition(!key(36) && buttons[2].reveal == nil)
+        highlight(3)
+        precondition(revealed == Array(repeating: ids[1], count: 4))
+        precondition(key(49) && revealed.last == ids[3] && opened.count == 1)
+        buttons[3].mouseEntered(with: hover)
+        precondition(buttons[3].toolTip == "Item 3" && buttons[3].accessibilityHelp() != help)
+        highlight(4)
+        precondition(!key(49) && buttons[4].reveal == nil && key(36, []) && settings == 1)
+        close()
+        panel.contentView = makeContent(entries, widthLimit: 500, open: { item, _ in opened.append(item.bundleID) },
+                                        options: { _ in preconditionFailure() })
+        precondition(!key(36) && !buttons[0].revealIfRequested(mouse(.option)))
+        precondition(key(49, []) && opened == [ids[1], ids[0]])
+        precondition(!isVisible && globalMonitor == nil && localMonitor == nil)
+        close()
+        print("Drawer temporary reveal gestures passed.")
+    }
+
     func checkIconGeometry() {
         func image(_ width: Int, _ height: Int, template: Bool = false) -> NSImage {
             let size = NSSize(width: width, height: height)

@@ -14,7 +14,7 @@ extension BarMode {
 @MainActor
 final class AppController: NSObject, NSApplicationDelegate {
     private enum Phase {
-        case starting, permission, filtering, ready, opening, clock, paused, failed, unsupported, exiting
+        case starting, permission, filtering, ready, opening, temporary, returning, clock, paused, failed, unsupported, exiting
     }
 
     private let defaults: UserDefaults
@@ -41,6 +41,10 @@ final class AppController: NSObject, NSApplicationDelegate {
     private var permissionCheck: Timer?
     private var activationWatchdog: DispatchWorkItem?
     private var activationTicket: Progress?
+    private var temporaryOwner: MenuItemRef?
+    private var temporaryFrames: [CGRect] = []
+    private var temporaryMonitor: Any?
+    private var checkingTemporaryMembership = false
     private var hint: MenuHint?
     private var refreshNeeded = false
     private var appListGeneration = 0
@@ -171,6 +175,13 @@ final class AppController: NSObject, NSApplicationDelegate {
     private func transition(to newPhase: Phase) -> Int {
         revision += 1
         phase = newPhase
+        if newPhase != .temporary {
+            temporaryOwner = nil
+            temporaryFrames = []
+            checkingTemporaryMembership = false
+            if let temporaryMonitor { NSEvent.removeMonitor(temporaryMonitor) }
+            temporaryMonitor = nil
+        }
         if newPhase == .clock {
             missingPins.removeAll()
             hiddenGroups = HiddenMenuGroups()
@@ -292,6 +303,8 @@ final class AppController: NSObject, NSApplicationDelegate {
 
     @objc private func showOverview() {
         drawer.close()
+        if phase == .opening { finishDirectPress() }
+        if phase == .temporary { endTemporaryIcon() }
         if setup.isVisible { setup.bringForward(); return }
         guard AXIsProcessTrusted() else { setUpAccess(); return }
         let icons = ItemPresentation.row(chosenItems + tuckedExtras).map(\.icon)
@@ -504,6 +517,16 @@ final class AppController: NSObject, NSApplicationDelegate {
         }
         if drawer.isVisible { drawer.close(); return }
         if phase == .paused { showOptions(); return }
+        if phase == .temporary {
+            openAfterDiscovery = true
+            endTemporaryIcon()
+            return
+        }
+        if phase == .returning {
+            openAfterDiscovery = true
+            showHint { $0.showReturnPending(below: $1) }
+            return
+        }
         if phase == .opening { finishDirectPress() }
         if phase == .clock { applySelection() }
         if phase == .permission || phase == .failed || phase == .unsupported {
@@ -536,9 +559,15 @@ final class AppController: NSObject, NSApplicationDelegate {
         }
         guard let anchor = BarAnchor.current(button: status.button, hostFrames: buttons) else { return }
         status.button?.highlight(true)
+        let reveal: ((MenuItemRef) -> Void)?
+        if mode == .hosted {
+            reveal = { [weak self] item in self?.revealOriginal(item) }
+        } else {
+            reveal = nil
+        }
         drawer.show(ItemPresentation.row(entries + tuckedExtras), below: anchor, open: { [weak self] item, secondary in
             self?.activate(item, secondary: secondary)
-        }, options: { [weak self] sender in self?.showOptions(from: sender) })
+        }, options: { [weak self] sender in self?.showOptions(from: sender) }, reveal: reveal)
         drawer.updateBadges(badges.values)
         artwork.open(entries)
     }
@@ -559,17 +588,219 @@ final class AppController: NSObject, NSApplicationDelegate {
         activationWatchdog = timeout
         DispatchQueue.main.asyncAfter(deadline: .now() + MenuAccess.pressTimeout, execute: timeout)
         let unique = item.isSystem || catalog.filter { item.matches($0) }.count == 1
-        MenuAccess.pressDirectly(item, secondary: secondary, ticket: ticket, uniqueID: unique) { [weak self] opened in
+        MenuAccess.attemptDirectPress(item, secondary: secondary, ticket: ticket, uniqueID: unique) { [weak self] result in
+            self?.directPressCompleted(result, item: item, secondary: secondary, token: token)
+        }
+    }
+
+    private func directPressCompleted(_ result: DirectPressResult, item: MenuItemRef, secondary _: Bool, token: Int) {
+        guard revision == token, phase == .opening else { return }
+        // A definite refusal of either button action may show its owner.
+        // Never convert an unsupported right-click into a primary press.
+        if result == .unsupported, mode == .hosted, !item.isSystem {
+            revealOriginal(item)
+            return
+        }
+        finishDirectPress()
+        guard result != .handled, phase == .ready else { return }
+        let available = canReveal(item)
+        let name = ItemPresentation.displayName(for: item)
+        showHint { $0.showUnavailable(name: name, canReveal: available, below: $1) }
+    }
+
+    /// Manual Option-click also covers an app that accepts a press but places
+    /// its popover outside the visible display. Never dispatch another action.
+    private func canReveal(_ item: MenuItemRef) -> Bool {
+        guard mode == .hosted, item.classic == nil, MenuBarPins.canPin(item.bundleID),
+              visibility.hidden.contains(item.bundleID), !pins.keepsVisible(item.bundleID),
+              visibility.temporaryBundle == nil, let host = menuHost, lastHost == host else { return false }
+        let candidates = activeCatalog.filter { $0.bundleID == item.bundleID }
+        let owners = NSRunningApplication.runningApplications(withBundleIdentifier: item.bundleID)
+            .filter { !$0.isTerminated }
+        return candidates.count == 1 && candidates[0].sameElement(as: item) &&
+               owners.count == 1 && owners[0].processIdentifier == item.pid
+    }
+
+    private func showHint(_ show: (MenuHint, BarAnchor) -> Void) {
+        guard let anchor = BarAnchor.current(button: status.button, hostFrames: buttons) else { return }
+        hint?.close()
+        let message = MenuHint()
+        show(message, anchor)
+        hint = message
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3.5) { [weak message] in message?.close() }
+    }
+
+    private func revealOriginal(_ item: MenuItemRef) {
+        guard phase == .ready || phase == .opening else { return }
+        drawer.close()
+        guard AXIsProcessTrusted() else { setUpAccess(); return }
+        let name = ItemPresentation.displayName(for: item)
+        guard canReveal(item) else {
+            finishDirectPress()
+            if phase == .ready { showHint { $0.showMissing(name: name, below: $1) } }
+            return
+        }
+        let token = transition(to: .temporary)
+        temporaryOwner = item
+        // Keep a hard deadline even if discovery is busy. No timeout may
+        // start another press or fall back to releasing the whole bar.
+        let deadline = DispatchTime.now() + 4
+        let watchdog = DispatchWorkItem { [weak self] in
             guard let self, self.revision == token else { return }
+            self.endTemporaryIcon(unavailable: name)
+        }
+        activationWatchdog = watchdog
+        DispatchQueue.main.asyncAfter(deadline: deadline, execute: watchdog)
+        let appID = item.bundleID
+        // A second icon may have appeared since the row was populated.
+        // Verify the only owner again before changing the host filter.
+        MenuAccess.read({
+            MenuItems.canIsolate(item)
+        }) { [weak self] single in
+            guard let self, self.revision == token else { return }
+            guard single, DispatchTime.now() < deadline, self.canReveal(item) else {
+                self.endTemporaryIcon(unavailable: name)
+                return
+            }
+            self.visibility.revealTemporarily(appID) { [weak self] success in
+                guard let self, self.revision == token else { return }
+                guard success, self.visibility.temporaryBundle == appID else {
+                    self.endTemporaryIcon(unavailable: name)
+                    return
+                }
+                self.checkTemporaryIcon(item, name: name, token: token, attempt: 0)
+            }
+        }
+    }
+
+    private func checkTemporaryIcon(_ item: MenuItemRef, name: String, token: Int, attempt: Int) {
+        let hidden = visibility.hidden
+        let delay = [0.06, 0.12, 0.25, 0.4]
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay[attempt]) { [weak self] in
+            guard let self, self.revision == token else { return }
+            MenuAccess.read({
+                MenuItems.temporaryFrames(for: item, keepingHidden: hidden)
+            }) { [weak self] frames in
+                guard let self, self.revision == token else { return }
+                guard AXIsProcessTrusted() else { self.setUpAccess(); return }
+                guard self.menuHost == self.lastHost, self.visibility.temporaryBundle == item.bundleID,
+                      self.activeCatalog.contains(where: { item.sameElement(as: $0) }) else {
+                    self.endTemporaryIcon(unavailable: name)
+                    return
+                }
+                let screens = NSScreen.screens
+                let usable = frames.filter { frame in
+                    guard let primary = screens.first else { return false }
+                    let point = CGPoint(x: frame.midX, y: primary.frame.maxY - frame.midY)
+                    return screens.contains {
+                        $0.frame.contains(point) && $0.frame.maxY - point.y <= max(56, $0.safeAreaInsets.top)
+                    }
+                }
+                guard !usable.isEmpty else {
+                    if attempt + 1 < delay.count {
+                        self.checkTemporaryIcon(item, name: name, token: token, attempt: attempt + 1)
+                    } else {
+                        self.endTemporaryIcon(unavailable: name)
+                    }
+                    return
+                }
+                self.watchTemporaryIcon(usable, name: name, token: token)
+            }
+        }
+    }
+
+    private func watchTemporaryIcon(_ frames: [CGRect], name: String, token: Int) {
+        temporaryFrames = frames
+        scheduleTemporaryReturn(after: 12, token: token)
+        guard drawer.usesInteractiveEvents else { return }
+        showHint { $0.showTemporary(name: name, below: $1) }
+        // Only react to clicks begun after the icon appeared. In particular,
+        // the mouse-up of the initial Option-click must not dismiss it.
+        let mask: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown,
+                                           .leftMouseUp, .rightMouseUp, .otherMouseUp]
+        var pressed = Set<Int>()
+        temporaryMonitor = NSEvent.addGlobalMonitorForEvents(matching: mask) { [weak self] event in
+            guard let self, self.revision == token, let point = event.cgEvent?.location else { return }
+            if event.type == .leftMouseDown || event.type == .rightMouseDown || event.type == .otherMouseDown {
+                pressed.insert(event.buttonNumber)
+                self.hint?.close()
+                self.scheduleTemporaryReturn(after: 30, token: token)
+            } else if pressed.remove(event.buttonNumber) != nil {
+                self.temporaryMouseUp(at: point, token: token)
+            }
+        }
+    }
+
+    private func temporaryMouseUp(at point: CGPoint, token: Int) {
+        let hit = BarLayout.temporaryClick(at: point, frames: temporaryFrames)
+        guard hit != .onIcon else { return }
+        scheduleTemporaryReturn(after: 0.35, token: token)
+        // The tray can change width between revealing and using the original.
+        // Only a verified hit on the same owner may extend the deadline. A
+        // later click, cancellation or a slow reply makes this read obsolete.
+        guard hit == .sameRow, let item = temporaryOwner, let pending = activationWatchdog else { return }
+        let hidden = visibility.hidden
+        MenuAccess.read({
+            MenuItems.temporaryFrames(for: item, keepingHidden: hidden)
+        }) { [weak self] frames in
+            guard let self, self.revision == token, self.activationWatchdog === pending,
+                  BarLayout.temporaryClick(at: point, frames: frames) == .onIcon else { return }
+            self.temporaryFrames = frames
+            self.scheduleTemporaryReturn(after: 30, token: token)
+        }
+    }
+
+    private func recheckTemporaryIcon() {
+        guard phase == .temporary, let item = temporaryOwner, !temporaryFrames.isEmpty,
+              !checkingTemporaryMembership else { return }
+        checkingTemporaryMembership = true
+        let token = revision, hidden = visibility.hidden
+        // During a modal menu the app's AX button can stop responding.
+        // Only a complete host reading can establish a new sibling.
+        MenuAccess.read({
+            MenuItems.temporaryConflict(for: item, keepingHidden: hidden)
+        }) { [weak self] conflict in
+            guard let self, self.revision == token else { return }
+            self.checkingTemporaryMembership = false
+            if conflict { self.endTemporaryIcon() }
+        }
+    }
+
+    private func scheduleTemporaryReturn(after delay: TimeInterval, token: Int) {
+        activationWatchdog?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.revision == token else { return }
+            self.endTemporaryIcon()
+        }
+        activationWatchdog = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+
+    private func endTemporaryIcon(unavailable: String? = nil, attempt: Int = 0) {
+        guard phase == .temporary || phase == .returning else { return }
+        let token = transition(to: .returning)
+        visibility.endTemporaryReveal { [weak self] success in
+            guard let self, self.revision == token else { return }
+            guard AXIsProcessTrusted() else { self.setUpAccess(); return }
+            if !success {
+                // Keep the current restricted filter. A failed return must
+                // not show all the other apps or change saved exceptions.
+                if attempt == 1 { self.showHint { $0.showReturnPending(below: $1) } }
+                let retry = DispatchWorkItem { [weak self] in
+                    guard let self, self.revision == token else { return }
+                    self.endTemporaryIcon(unavailable: unavailable, attempt: attempt + 1)
+                }
+                self.activationWatchdog = retry
+                DispatchQueue.main.asyncAfter(deadline: .now() + (attempt == 0 ? 0.35 : 4), execute: retry)
+                return
+            }
             self.finishDirectPress()
-            guard !opened, self.phase == .ready,
-                  let anchor = BarAnchor.current(button: self.status.button, hostFrames: self.buttons) else { return }
-            // A refusal must never change which buttons are visible. The
-            // user can always choose Show All Items explicitly.
-            let message = MenuHint()
-            message.showUnavailable(name: ItemPresentation.displayName(for: item), below: anchor)
-            self.hint = message
-            DispatchQueue.main.asyncAfter(deadline: .now() + 3.5) { [weak message] in message?.close() }
+            guard self.phase == .ready else { return }
+            if let unavailable, !self.openAfterDiscovery {
+                self.showHint { $0.showMissing(name: unavailable, below: $1) }
+            }
+            self.refreshGeometry(token: self.revision)
+            self.openPendingDrawer()
         }
     }
 
@@ -608,6 +839,11 @@ final class AppController: NSObject, NSApplicationDelegate {
             return
         }
         guard owners != recentOwners || menuHost != lastHost else { return }
+        if let item = temporaryOwner, !owners.contains(item.pid) || menuHost != lastHost ||
+            NSRunningApplication.runningApplications(withBundleIdentifier: item.bundleID)
+                .filter({ !$0.isTerminated }).map(\.processIdentifier) != [item.pid] {
+            endTemporaryIcon()
+        }
         // Any newly launched app can publish its extras after the host's
         // first update. Ask only new owners, keeping the filter in place.
         probes.retain(owners)
@@ -643,6 +879,7 @@ final class AppController: NSObject, NSApplicationDelegate {
 
     private func queueRefresh() {
         guard phase != .exiting else { return }
+        if phase == .temporary { recheckTemporaryIcon() }
         missingPins.removeAll()
         appListGeneration += 1
         if !refreshNeeded { scanRetries = 0 }
@@ -721,6 +958,7 @@ final class AppController: NSObject, NSApplicationDelegate {
     /// A hidden owner can add or remove buttons without a new launch or
     /// visible slot. Check its own complete extras bar with the filter on.
     private func checkHiddenSiblings() {
+        if phase == .temporary { recheckTemporaryIcon(); return }
         guard phase == .ready, visibility.isFiltering, !checkingSiblings, AXIsProcessTrusted() else { return }
         // Keep keyboard focus and click targets stable while the row is open.
         siblingCheckDue = refreshInFlight || drawer.isVisible
@@ -938,6 +1176,11 @@ final class AppController: NSObject, NSApplicationDelegate {
         missingPins.removeAll()
         hiddenGroups.interrupt()
         drawer.close()
+        if phase == .temporary || phase == .returning {
+            queueRefresh()
+            if phase == .temporary { endTemporaryIcon() }
+            return
+        }
         if phase == .clock { applySelection() }
         if phase == .ready {
             refreshGeometry(token: revision)
@@ -948,7 +1191,7 @@ final class AppController: NSObject, NSApplicationDelegate {
     // A cached position is only a cheap prefilter. Check the actual clock
     // at mouse-down so a moving meter can never trigger a full reveal.
     private func installClockMonitor() {
-        guard clockMonitor == nil else { return }
+        guard drawer.usesInteractiveEvents, clockMonitor == nil else { return }
         clockMonitor = NSEvent.addGlobalMonitorForEvents(matching: .leftMouseDown) { [weak self] event in
             guard let self else { return }
             self.clockClick &+= 1
@@ -1084,7 +1327,7 @@ final class AppController: NSObject, NSApplicationDelegate {
         // Changes made while paused take effect on Resume Hiding. The
         // initial discovery pass also reads the latest selection at commit.
         switch phase {
-        case .ready, .opening, .filtering, .clock:
+        case .ready, .opening, .filtering, .clock, .temporary, .returning:
             drawer.close()
             refreshNeeded = true
             scanRetries = 0
@@ -1150,6 +1393,8 @@ final class AppController: NSObject, NSApplicationDelegate {
 
     private func showOptions(from sender: NSButton? = nil) {
         openAfterDiscovery = false
+        if phase == .opening { finishDirectPress() }
+        if phase == .temporary { endTemporaryIcon() }
         let point: NSPoint
         if let sender, let window = sender.window {
             let rect = window.convertToScreen(sender.convert(sender.bounds, to: nil))

@@ -1,57 +1,54 @@
-# Tuckbar 1.4.1 compatibility
+# Tuckbar compatibility
 
-The universal app targets macOS 12 Monterey and later on Intel and Apple silicon Macs that support the installed system. A successful command-line check means the executable loaded and selected the expected menu bar mode. Opening a real menu and restoring its icon need a separate desktop test.
+The universal app targets macOS 12 Monterey and later on Apple silicon and Intel. A startup check confirms which mode the app selects. Desktop checks cover what happens when you use the tray.
 
-## Verification matrix
+## Modes and coverage
 
-**1.4.1 build 6 · 16 December 2026.** The local test Mac runs macOS 27.2.1 (26B131) on Apple silicon. The reported duplicate icons were on an M3 Pro running Tahoe 26.7. There has been no desktop test of this build on that Mac or the separate M2 running Tahoe 26.3.1.
+| System | Mode | Evidence |
+| --- | --- | --- |
+| macOS 12 through 15 | `classic` | Divider behavior has automated coverage. Desktop checks remain open. |
+| macOS Tahoe 26 | `classic` | Placement and duplicate icons still need desktop checks on 26.3.1 and 26.7. |
+| macOS 27 or later with the [menu bar interface](../Sources/MenuVisibility.m) | `hosted` | The installed 1.4.2 build 7 passed the focused checks below on macOS 27.2.1. |
+| macOS 27 or later without that interface | `mirror` | The second row should leave original icons visible. Desktop verification remains open. |
 
-| System | Processor or runtime | Expected mode | Startup check | Desktop check |
-| --- | --- | --- | --- | --- |
-| macOS 12 Monterey | Intel and Apple silicon | `classic` | Pending | Pending |
-| macOS 13 Ventura through 15 Sequoia | Intel and Apple silicon | `classic` | Pending | Pending |
-| macOS Tahoe 26.3.1 | M2 | `classic` | Pending | Pending |
-| macOS Tahoe 26.7 | M3 Pro | `classic` | Pending | Retest original duplicate report |
-| macOS 27.2.1 | Apple silicon | `hosted` | Passed | Isolated button and offscreen row only |
-| macOS 27.2.1 | Intel code under Rosetta | `hosted` | Passed | Pending |
+## Tuckbar 1.4.2 build 7
 
-Rosetta runs Intel code on Apple silicon using the current operating system. Native Intel and older macOS checks remain separate. The [1.3 validation record](VALIDATION.md) covers an earlier build.
+The following observations apply to **build 7 on Apple silicon running macOS 27.2.1**. Later revisions and the final download need separate checks, even if they share the same version number.
 
-### What passed locally
+- The installed app matched the packaged files and its running signature matched the installed copy. The build used an ad hoc signature. After the upgrade from 1.4.1, Accessibility access needed to be granted again. Pinning and live icon preferences were preserved.
+- Two disposable app buttons moved into the second row. A normal click opened and closed the selected button’s menu once. Both originals stayed hidden.
+- When the selected button lacked a secondary menu, right-clicking it returned only its original icon. The helper received no extra action. Option-click also returned just the selected icon.
+- Activating the temporary original once through Accessibility opened and closed one menu. Both icons returned to the hidden group. Each expected layout was confirmed by three consecutive complete menu bar readings.
 
-- The app and both executable slices specify macOS 12.0. The extracted app matched the local build, including the license and localized resources. The signature is ad hoc. The app has no Apple notarization ticket.
-- The startup diagnostic reported build 6 and selected `hosted` on both architectures. It exits before creating a tray button. Both architectures also passed type checking against the macOS 15.4 and 26.0 SDKs.
-- Both native and translated runs of `bash test.sh` passed the layout, discovery, badge, artwork, click and offline release suites. Drawer tests include 1× and 2× icon geometry, 26 badge updates and 19 state transitions. Distribution tools in the release tests are simulated.
-- The [simulated crowded bar](../Tests/ClassicSessionTests.swift) reproduced a visible group also appearing in the row with the 1.4 logic. With evidence for three existing overflow buttons, the new simulation keeps all six in the row and confirms three newly moved buttons. A separate test omits position and visibility data for three buttons that could occupy unknown slots. Only the three verified moves appear in that row. The same tests reject failed placement, a lost protected slot and a late verification result. They cover a missing wide divider window, a changing tray width and an extra added by an already running owner.
-- On the local desktop the [isolated Classic fixture](../Tests/Integration/README.md#test-the-classic-extras-bar-separately) changed its button image from clear to blue to red and back to clear. The production reader rejected two competing image sources, recovered the single image and delivered one primary action. The helper exited cleanly. The test did not change the user’s menu bar layout or send actions to chat apps.
-- The static loader found bundled marks for both ChatGPT clients and WeChat, plus a neutral wordmark in iKuuuVPN. These assets are read locally and are not redistributed. A read-only WeChat test verified a real numeric menu source against a single badge and the total in an offscreen row. Removing the test subscription cleared both. No actual number was recorded.
-- A separate fixture verified that a transparent gray glyph can show an explicit, owner-reported dot while retaining its original shading. No dot is added to colored artwork or when the signal is absent or conflicting.
-- The release check rejects references to known screen capture APIs in the executable and a screen capture permission description in the app. Tuckbar reads window geometry and owner-provided artwork without recording or capturing the screen.
+The [isolated click test](../Tests/Integration/README.md#check-temporary-access-to-one-app) separately verified cancellation and the 12-second idle return. It supplied a primary refusal directly to the controller. The secondary refusal came from a test button. These checks leave third-party menus, live notification changes, native Intel hardware and upgrades from a browser download open for testing.
 
-A real notification changing and clearing in ChatGPT or WeChat remains unverified. Synthetic color changes and removing a test subscription cannot establish that behavior. Full desktop checks on Tahoe still need to confirm automatic placement, startup clicks, real menus and popovers, pinning and restoration.
+## Custom Control Center groups
 
-## Check a built app
+On macOS 27.2.1, a custom group lost its accessibility button while the filter was active. Adding its individual menu identifier to the list of allowed apps left it hidden. The main Control Center panel contained no button for opening that group. Tuckbar keeps other apps hidden in this case.
 
-From the project root on a Mac with Xcode Command Line Tools, run the following command against a trusted build. Substitute the path to the app being tested if needed.
+## Earlier results
+
+**1.4.1 build 6** passed startup checks in hosted mode on macOS 27.2.1, both natively on Apple silicon and under Rosetta. Both test runs passed the layout, discovery, artwork, badge, click and offline packaging suites. The two architectures also passed type checking with the macOS 15.4 and 26.0 SDKs. Rosetta exercises Intel code on Apple silicon.
+
+The [crowded menu bar simulation](../Tests/ClassicSessionTests.swift) reproduced a duplicate-icon problem from 1.4 and checked overflow, protected slots, changes in tray width and late verification. An [isolated button](../Tests/Integration/README.md#test-the-classic-extras-bar-separately) supplied changing artwork and accepted one primary action. Those tests leave full divider placement on older systems unverified. The [1.3 validation record](VALIDATION.md) covers an earlier release.
+
+## Check another build
+
+Run the [compatibility script](../Tests/Compatibility.sh) from the project root with Xcode Command Line Tools installed.
 
 ```sh
-bash Tests/Compatibility.sh "build/Tuckbar.app"
+bash Tests/Compatibility.sh build/Tuckbar.app
 ```
 
-The script verifies both architectures, deployment targets and signatures. It runs `--check-compatibility` before Tuckbar starts its interface, without asking for Accessibility access or changing menu bar settings. On Apple silicon it also checks the Intel executable when it detects [Rosetta](https://support.apple.com/en-us/102527). It never requests an installation.
+The script checks both architectures, deployment targets and signatures. It runs the startup diagnostic without opening the tray or requesting Accessibility access.
 
-- **PASS** means the app version, build, processor, macOS version and mode match. A **SKIP** leaves the Rosetta check untested.
-- **LIMITED** means macOS 27 or later lacks Tuckbar’s hosted interface. In `mirror` mode the row is available and Tuckbar leaves the original icons in place. The script exits with status 2.
-- **FAIL** means the bundle or diagnostic needs investigation. Record the failed step before claiming support for that Mac.
+| Result | Meaning |
+| --- | --- |
+| `PASS` | The diagnostic matched the build, architecture, system and expected mode. |
+| `SKIP` | The Rosetta check did not run. |
+| `LIMITED` | Hosted mode is unavailable. The app selected mirror mode and the script exits with status 2. |
+| `FAIL` | Investigate the reported check before claiming support. |
 
-## Optional checks on another Mac
+For desktop testing, follow the [functional checklist](../CONTRIBUTING.md#check-the-affected-behavior). In divider mode, check both automatic and manual placement with a pinned button. In hosted mode, use two disposable buttons and confirm only the chosen original appears. In mirror mode, confirm both originals stay visible. Check restoration after quitting in every mode.
 
-Use the same build on each Mac. If Command Line Tools are available, run the command above with the matching project files. For the desktop check, quit any other copy of Tuckbar and pause competing menu bar managers first.
-
-1. Open Tuckbar normally. Review the Accessibility request. Once access is granted, click the tray during startup. After placement settles, compare the two rows and check for duplicates. Right-click and choose **Copy Hiding Status** to record the outcome without app names or badge values.
-2. On macOS 12–26, check the divider with an ordinary app icon on its left and a pinned icon on its right. Verify that Tuckbar, Apple controls and any iStat meters stay accessible. Check a second arrangement with a protected item among the app icons.
-3. Open a menu and a popover from the row. Each click should trigger one action. Check a secondary menu if the app offers one.
-4. Pin and unpin an app, launch another app with a menu bar icon, then try **Show All Items** and **Resume Hiding**. In `mirror` mode, verify that the originals remain available throughout.
-5. If a second display is available, switch displays and check the row’s position. Quit Tuckbar and confirm the system bar is restored.
-
-Record the build, macOS version, processor, mode and the outcome of each check. Leave out private labels, screenshots and unread counts.
+Report the build, macOS version, architecture, mode and outcomes. Mark skipped checks as pending.

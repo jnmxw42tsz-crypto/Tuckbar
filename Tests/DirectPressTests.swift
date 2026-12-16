@@ -37,12 +37,18 @@ enum DirectPressTests {
         check(original.replacement(in: [sibling]) == nil, "Different control at the same position")
         check(blank.replacement(in: [Button(2, id: "")]) == nil, "Empty identifiers cannot match")
         check(original.replacement(in: []) == nil, "Hidden host has no verifiable replacement")
-        check(DirectPressResult.secondaryRefusal(.success, actions: [kAXPressAction]) == .refused,
+        check(DirectPressResult.secondaryRefusal(.success, actions: [kAXPressAction]) == .unsupported,
               "A primary-only button can silently accept an unsupported secondary request")
-        check(DirectPressResult.secondaryRefusal(.success, actions: []) == .refused,
-              "An empty supported-action list should produce one refusal")
+        check(DirectPressResult.secondaryRefusal(.success, actions: []) == .unsupported,
+              "An empty authoritative list rules out the secondary action")
         check(DirectPressResult.secondaryRefusal(.success, actions: [kAXShowMenuAction, kAXPressAction]) == nil,
               "An available secondary action must run")
+        check(DirectPressResult.secondaryRefusal(.success, actions: nil) == nil,
+              "A missing list is different from a verified empty list")
+        for error in [AXError.notImplemented, .actionUnsupported, .failure, .apiDisabled] {
+            check(DirectPressResult.secondaryRefusal(error, actions: []) == nil,
+                  "Failure to fetch action names cannot establish a missing action")
+        }
         check(DirectPressResult.secondaryRefusal(.cannotComplete, actions: nil) == nil,
               "An unavailable list is not a refusal or a reason to retry the action")
         check(DirectPressResult.secondaryRefusal(.invalidUIElement, actions: nil) == .stale,
@@ -52,11 +58,29 @@ enum DirectPressTests {
         check(!stale.canRefresh(original, uniqueID: false), "Original identifier was ambiguous")
         check(!stale.canRefresh(blank, uniqueID: true), "Missing original identifier")
         for error in [AXError.success, .cannotComplete, .failure, .actionUnsupported,
-                      .illegalArgument, .apiDisabled, .notImplemented] {
+                      .illegalArgument, .apiDisabled, .notImplemented, .attributeUnsupported] {
             let result = DirectPressResult.action(error)
             check(!result.canRefresh(original, uniqueID: true), "Never replay after \(error)")
             check((result == .handled) == (error == .success || error == .cannotComplete),
-                  "Only success and ambiguous dispatches suppress the refusal hint")
+                  "Only success and ambiguous dispatches count as handled")
+            check((result == .unsupported) == (error == .actionUnsupported || error == .notImplemented),
+                  "Only explicit action errors establish missing support")
+        }
+
+        let ticket = Progress(totalUnitCount: 1)
+        let now = DispatchTime.now(), deadline = now + MenuAccess.pressTimeout
+        let results: [DirectPressResult] = [.handled, .stale, .refused, .unsupported]
+        for result in results {
+            check(MenuAccess.reply(result, ticket: ticket, deadline: deadline, now: now) == result,
+                  "Preserve a timely reply")
+            let late = MenuAccess.reply(result, ticket: ticket, deadline: deadline, now: deadline)
+            check(late == (result == .unsupported ? .refused : result),
+                  "The watchdog deadline rules out a delayed fallback")
+        }
+        ticket.cancel()
+        for result in results {
+            check(MenuAccess.reply(result, ticket: ticket, deadline: deadline, now: now) == nil,
+                  "A cancelled press cannot deliver a result")
         }
         print("Direct press passed \(checks) checks.")
     }

@@ -2,6 +2,10 @@
 // Opt-in GUI test. Append this file to AppController.swift and omit main.swift.
 // Pass the executable printed by Tests/Fixtures/build-click.sh. Never dispatch
 // a request to a button identified only by position, label or bundle name.
+// TUCKBAR_CHECK_TEMPORARY_ICON=1 also checks the original-icon gesture.
+private let temporaryCheck = ProcessInfo.processInfo.environment["TUCKBAR_CHECK_TEMPORARY_ICON"]
+private let checkTemporaryClick = temporaryCheck == "1" || temporaryCheck == "only"
+
 private struct ClickFailure: Error, CustomStringConvertible {
     let description: String
     init(_ message: String) { description = message }
@@ -97,6 +101,9 @@ private final class ClickRun {
         try checkClick(target.process.executableURL?.standardizedFileURL == executable, "Unexpected executable path.")
         guard let isolated = UserDefaults(suiteName: suite) else { throw ClickFailure("No isolated defaults suite.") }
         defaults = isolated
+        if checkTemporaryClick {
+            isolated.set([suite + ".UnrelatedPin"], forKey: MenuBarPins.key)
+        }
         controller = AppController(defaults: isolated)
     }
 
@@ -107,7 +114,7 @@ private final class ClickRun {
         try await target.waitFor("ready", after: 0, seconds: 5)
         try target.verifyOwner()
         try sentinel.verifyOwner()
-        try await controller.checkDirectClicks(target: target, sentinel: sentinel)
+        try await controller.checkDirectClicks(target: target, sentinel: sentinel, suite: suite)
         try checkClick(sentinel.events == ["ready"], "Sentinel received an action.")
     }
 
@@ -128,6 +135,12 @@ private final class ClickRun {
 @main
 private enum ClickTests {
     @MainActor static func main() {
+        if CommandLine.arguments.dropFirst().elementsEqual(["--check-availability"]) {
+            let supported = Bundle.main.bundleIdentifier == "local.tuckbar.ClickQA" &&
+                AXIsProcessTrusted() && BarMode.current == .hosted
+            print(supported ? "Hosted Click QA is available." : "Hosted Click QA unavailable. No helpers started.")
+            exit(supported ? 0 : 2)
+        }
         guard CommandLine.arguments.count == 2, Bundle.main.bundleIdentifier == "local.tuckbar.ClickQA",
               AXIsProcessTrusted(), BarMode.current == .hosted,
               NSRunningApplication.runningApplications(withBundleIdentifier: "local.tuckbar.MenuDrawer").isEmpty
@@ -212,7 +225,7 @@ private extension AppController {
         }
     }
 
-    func checkDirectClicks(target: ClickHelper, sentinel: ClickHelper) async throws {
+    func checkDirectClicks(target: ClickHelper, sentinel: ClickHelper, suite: String) async throws {
         // Do not start the usual application delegate, discovery monitors or
         // preferences. The test catalog contains exactly one verified button.
         status = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
@@ -235,7 +248,7 @@ private extension AppController {
         try sentinel.verifyOwner()
         print("Both native controls resolved in separate positions.")
         var baseline: [String: [String]] = [:]
-        for kind in ["menu", "popover"] {
+        for kind in ["menu", "popover"] where temporaryCheck != "only" {
             let start = try await target.arm(kind)
             try target.send("native")
             try await target.waitFor("closed \(kind)", after: start)
@@ -261,7 +274,7 @@ private extension AppController {
         } while ProcessInfo.processInfo.systemUptime < settling
         try checkClick(emptyReads >= 3, "Fixture buttons did not leave the host after filtering.")
         phase = .ready
-        for kind in ["menu", "popover", "secondary", "long", "refuse"] {
+        for kind in ["menu", "popover", "secondary", "long"] where temporaryCheck != "only" {
             let start = try await target.arm(kind)
             try target.verifyOwner()
             try sentinel.verifyOwner()
@@ -271,7 +284,7 @@ private extension AppController {
             try checkClick(before.target == 0 && before.sentinel == 0, "Fixture visible before \(kind).")
             showDrawer()
             try checkClick(drawer.isVisible, "No drawer for \(kind).")
-            try clickDrawerButton(selected, secondary: kind == "secondary" || kind == "refuse")
+            try clickDrawerButton(selected, secondary: kind == "secondary")
             try checkClick(!drawer.isVisible, "The drawer did not close after \(kind).")
             let startTime = ProcessInfo.processInfo.systemUptime
             var reads = 0, incomplete = 0, during = 0
@@ -288,9 +301,7 @@ private extension AppController {
                 let open = events.contains { $0.hasPrefix("opened ") } && !events.contains { $0.hasPrefix("closed ") }
                 if host.live && (open || !visibleHints.isEmpty) { during += 1 }
                 let now = ProcessInfo.processInfo.systemUptime
-                if kind == "refuse" {
-                    if !hints.isEmpty && visibleHints.isEmpty { closed = closed ?? now }
-                } else if events.contains(where: { $0.hasPrefix("closed ") }) {
+                if events.contains(where: { $0.hasPrefix("closed ") }) {
                     closed = closed ?? now
                 }
                 // Watch past the click deadline for a delayed primary action.
@@ -303,27 +314,26 @@ private extension AppController {
             print("Drawer \(kind) events \(events), host samples \(reads), during \(during), incomplete \(incomplete), hints \(hints.count).")
             fflush(stdout)
             try checkClick(closed != nil && phase == .ready && reads >= 2 && during > 0, "Incomplete \(kind) observation.")
-            if kind == "refuse" {
-                try checkClick(hint != nil && hints.count == 1 && events.isEmpty, "Expected one brief refusal hint.")
+            try checkClick(hint == nil && hints.isEmpty, "Unexpected \(kind) hint.")
+            if kind == "long" {
+                guard let line = events.first(where: { $0.hasPrefix("duration ") }),
+                      let duration = Int(line.dropFirst(9)), duration > Int(MenuAccess.pressTimeout * 1000)
+                else { throw ClickFailure("Menu closed before the press deadline.") }
+                try checkClick(events == ["primary", "opened menu", line, "closed menu"], "Long menu opened twice.")
+            } else if kind == "secondary" {
+                try checkClick(events == ["secondary", "opened secondary", "closed secondary"],
+                               "Right-click must open the secondary menu once without a primary action.")
             } else {
-                try checkClick(hint == nil && hints.isEmpty, "Unexpected \(kind) hint.")
-                if kind == "long" {
-                    guard let line = events.first(where: { $0.hasPrefix("duration ") }),
-                          let duration = Int(line.dropFirst(9)), duration > Int(MenuAccess.pressTimeout * 1000)
-                    else { throw ClickFailure("Menu closed before the press deadline.") }
-                    try checkClick(events == ["primary", "opened menu", line, "closed menu"], "Long menu opened twice.")
-                } else if kind == "secondary" {
-                    try checkClick(events == ["secondary", "opened secondary", "closed secondary"],
-                                   "Right-click must open the secondary menu once without a primary action.")
-                } else {
-                    try checkClick(events == baseline[kind], "Unexpected dispatch for \(kind).")
-                }
+                try checkClick(events == baseline[kind], "Unexpected dispatch for \(kind).")
             }
         }
         // Two visible baselines and three primary drawer actions, including the slow menu.
-        try checkClick(target.events.filter { $0 == "primary" }.count == 5 &&
-                       target.events.filter { $0 == "secondary" }.count == 1,
+        try checkClick(target.events.filter { $0 == "primary" }.count == (temporaryCheck == "only" ? 0 : 5) &&
+                       target.events.filter { $0 == "secondary" }.count == (temporaryCheck == "only" ? 0 : 1),
                        "Unexpected extra action between click checks.")
+        if checkTemporaryClick {
+            try await checkTemporaryClicks(selected, target: target, sentinel: sentinel, suite: suite)
+        }
         // A positive reading on both sides of the test distinguishes a hidden
         // sentinel from one that disappeared because its host went away.
         transition(to: .exiting)
@@ -341,7 +351,125 @@ private extension AppController {
         throw ClickFailure("Could not confirm restoration of the synthetic items.")
     }
 
-    func clickDrawerButton(_ item: MenuItemRef, secondary: Bool) throws {
+    // The hidden sentinel deliberately has no catalog entry. Rebuilding the
+    // filter from chosenItems would expose it on reveal or on restoration.
+    func checkTemporaryClicks(_ selected: MenuItemRef, target: ClickHelper, sentinel: ClickHelper,
+                              suite: String) async throws {
+        guard let host = menuHost, let saved = defaults.persistentDomain(forName: suite),
+              pins.saved == [suite + ".UnrelatedPin"], saved[MenuBarPins.key] as? [String] == pins.saved
+        else { throw ClickFailure("Missing host or isolated pin baseline.") }
+        lastHost = host
+        let baseline: Set<String> = [target.id, sentinel.id]
+        var start = try await target.arm("watch")
+        let isolated = await withCheckedContinuation { continuation in
+            MenuAccess.read({ MenuItems.canIsolate(selected) }) { continuation.resume(returning: $0) }
+        }
+        try checkClick(isolated, "The hidden fixture did not provide one unique extra in two owner reads.")
+
+        func verifyIsolation() throws {
+            try target.verifyOwner()
+            try sentinel.verifyOwner()
+            try checkClick(menuHost == host && visibility.isFiltering && visibility.hidden.contains(sentinel.id) &&
+                           catalog.count == 1 && catalog[0].sameElement(as: selected) &&
+                           selected.pid == target.pid && selected.bundleID == target.id,
+                           "The fixture catalog, host or hidden sentinel changed.")
+            try checkClick(target.events.count == start && sentinel.events == ["ready"],
+                           "Revealing an original must not dispatch any action.")
+            try checkClick(pins.saved == [suite + ".UnrelatedPin"] &&
+                           NSDictionary(dictionary: saved).isEqual(to: defaults.persistentDomain(forName: suite) ?? [:]),
+                           "Temporary display changed the running or saved preferences.")
+            try checkClick(clockMonitor == nil && temporaryMonitor == nil && hint == nil,
+                           "Transparent checks must not monitor real clicks or present temporary hints.")
+        }
+
+        func expectHost(visible: Bool, timeout: Double = 4.5) async throws {
+            let deadline = ProcessInfo.processInfo.systemUptime + timeout
+            var stable = 0
+            repeat {
+                let observed = await clickHost(target.pid, sentinel.pid)
+                try verifyIsolation()
+                try checkClick(observed.sentinel == 0 && observed.target <= 1,
+                               "Host exposed a sentinel or duplicate fixture control.")
+                let verified = visible
+                    ? phase == .temporary && visibility.temporaryBundle == target.id &&
+                        visibility.hidden == [sentinel.id] && temporaryOwner?.sameElement(as: selected) == true &&
+                        !temporaryFrames.isEmpty && temporaryFrames.allSatisfy { !$0.isEmpty }
+                    : phase == .ready && visibility.temporaryBundle == nil && visibility.hidden == baseline &&
+                        temporaryOwner == nil && temporaryFrames.isEmpty && activationWatchdog == nil
+                stable = observed.live && observed.target == (visible ? 1 : 0) && verified ? stable + 1 : 0
+                if stable >= 3 {
+                    print("Verified three live readings with target=\(observed.target) sentinel=\(observed.sentinel).")
+                    return
+                }
+                await clickWait(timeout > 5 ? 0.25 : 0.07)
+            } while ProcessInfo.processInfo.systemUptime < deadline
+            throw ClickFailure(visible ? "The selected native button was not verified." :
+                                   "The original fixture filter did not return.")
+        }
+
+        func optionClick() throws {
+            try checkClick(phase == .ready && canReveal(selected) && visibility.hidden == baseline,
+                           "Temporary reveal requires the verified starting filter.")
+            showDrawer()
+            try checkClick(drawer.isVisible, "No drawer for the Option-click check.")
+            try clickDrawerButton(selected, secondary: false, option: true)
+            try verifyIsolation()
+            try checkClick(!drawer.isVisible && phase == .temporary && temporaryOwner?.sameElement(as: selected) == true &&
+                           temporaryFrames.isEmpty && visibility.temporaryBundle == nil &&
+                           visibility.hidden == baseline && activationTicket == nil,
+                           "Option-click must verify only the selected app before exposing it.")
+        }
+
+        // No suspension before cancellation. The owner check is still in flight.
+        try optionClick()
+        endTemporaryIcon()
+        try checkClick(phase == .ready && visibility.temporaryBundle == nil && visibility.hidden == baseline,
+                       "Cancelling a pending request did not preserve the previous filter.")
+        try await expectHost(visible: false)
+        print("Pending Option-click cancelled with the original filter intact.")
+
+        let requested = ProcessInfo.processInfo.systemUptime
+        try optionClick()
+        try await expectHost(visible: true)
+        try await expectHost(visible: false, timeout: 16)
+        try checkClick(ProcessInfo.processInfo.systemUptime - requested >= 12,
+                       "The temporary button disappeared before its idle timer.")
+        print("Option-click revealed only the selected fixture and restored the baseline on idle.")
+
+        // AppKit can report success for an ignored request. Inject the final
+        // status at the controller boundary so this test never presses a real app.
+        let stale = transition(to: .opening)
+        finishDirectPress()
+        let current = transition(to: .opening)
+        directPressCompleted(.unsupported, item: selected, secondary: false, token: stale)
+        try checkClick(phase == .opening && revision == current && visibility.temporaryBundle == nil,
+                       "A late refusal started a new reveal.")
+        directPressCompleted(.unsupported, item: selected, secondary: false, token: current)
+        try await expectHost(visible: true)
+        endTemporaryIcon()
+        try await expectHost(visible: false)
+        print("A current primary refusal revealed just the fixture. A stale refusal was ignored.")
+
+        // This time read the real fixture's authoritative list of actions.
+        // It supports a primary press but explicitly omits AXShowMenu.
+        start = try await target.arm("refuse")
+        try verifyIsolation()
+        try checkClick(canReveal(selected) && visibility.hidden == baseline, "No baseline for the real refusal.")
+        showDrawer()
+        try checkClick(drawer.isVisible, "No drawer for the refused secondary action.")
+        try clickDrawerButton(selected, secondary: true)
+        try checkClick(!drawer.isVisible && phase == .opening, "The refused action bypassed the direct press path.")
+        try await expectHost(visible: true)
+        endTemporaryIcon()
+        try await expectHost(visible: false)
+        try target.send("checkpoint")
+        try await target.waitFor("checkpoint", after: start)
+        try checkClick(Array(target.events.dropFirst(start)) == ["checkpoint"],
+                       "A fixture action was queued during temporary display.")
+        print("The fixture refused its secondary action. Only its original returned, with no extra action.")
+    }
+
+    func clickDrawerButton(_ item: MenuItemRef, secondary: Bool, option: Bool = false) throws {
         func buttons(in view: NSView) -> [NSButton] {
             if let button = view as? NSButton { return [button] }
             return view.subviews.flatMap { buttons(in: $0) }
@@ -355,15 +483,24 @@ private extension AppController {
         guard matches.count == 1, let button = matches.first, button.window === panel,
               button.isEnabled, !button.isHiddenOrHasHiddenAncestor, !button.visibleRect.isEmpty
         else { throw ClickFailure("Could not verify a unique visible fixture button.") }
-        guard secondary else { button.performClick(nil); return }
+        guard secondary || option else { button.performClick(nil); return }
         // Call the rendered row button directly. Nothing enters the system or
         // application event queue, and the pointer stays where the user left it.
         let point = NSPoint(x: button.visibleRect.midX, y: button.visibleRect.midY)
-        guard let event = NSEvent.mouseEvent(with: .rightMouseDown, location: button.convert(point, to: nil),
-                                             modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+        guard let event = NSEvent.mouseEvent(with: option ? .leftMouseDown : .rightMouseDown,
+                                             location: button.convert(point, to: nil),
+                                             modifierFlags: option ? [.option] : [], timestamp: ProcessInfo.processInfo.systemUptime,
                                              windowNumber: panel.windowNumber, context: nil, eventNumber: 0,
                                              clickCount: 1, pressure: 1)
-        else { throw ClickFailure("Could not construct a local secondary event.") }
-        button.rightMouseDown(with: event)
+        else { throw ClickFailure("Could not construct a local drawer event.") }
+        if option {
+            // Without this callback NSButton would enter a normal tracking loop.
+            guard let row = button as? RowButton, row.reveal != nil else {
+                throw ClickFailure("No temporary reveal callback on the fixture row.")
+            }
+            row.mouseDown(with: event)
+        } else {
+            button.rightMouseDown(with: event)
+        }
     }
 }
