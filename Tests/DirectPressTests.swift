@@ -1,0 +1,63 @@
+import ApplicationServices
+import Foundation
+
+private struct Button: DirectPressTarget, Equatable {
+    let pid: pid_t
+    let bundleID: String
+    let identifier: String
+    let handle: Int
+
+    init(_ handle: Int, pid: pid_t = 7, owner: String = "example.app", id: String = "menu") {
+        self.handle = handle
+        self.pid = pid
+        bundleID = owner
+        identifier = id
+    }
+
+    func sameElement(as other: Button) -> Bool { pid == other.pid && handle == other.handle }
+}
+
+/// No Accessibility elements, live processes, or simulated mouse clicks.
+@main
+enum DirectPressTests {
+    static func main() {
+        var checks = 0
+        func check(_ ok: Bool, _ message: String) {
+            precondition(ok, message)
+            checks += 1
+        }
+        let original = Button(1), fresh = Button(2), sibling = Button(3, id: "other")
+        let blank = Button(1, id: "")
+        check(original.replacement(in: [fresh, sibling]) == fresh, "Unique verified replacement")
+        check(original.replacement(in: [original]) == nil, "Never repeat the original handle")
+        check(original.replacement(in: [original, fresh]) == nil, "Old and new handles coexist")
+        check(original.replacement(in: [fresh, Button(4)]) == nil, "Ambiguous identifier")
+        check(original.replacement(in: [Button(2, pid: 8)]) == nil, "Owner restarted")
+        check(original.replacement(in: [Button(2, owner: "different.app")]) == nil, "PID recycled")
+        check(original.replacement(in: [sibling]) == nil, "Different control at the same position")
+        check(blank.replacement(in: [Button(2, id: "")]) == nil, "Empty identifiers cannot match")
+        check(original.replacement(in: []) == nil, "Hidden host has no verifiable replacement")
+        check(DirectPressResult.secondaryRefusal(.success, actions: [kAXPressAction]) == .refused,
+              "A primary-only button can silently accept an unsupported secondary request")
+        check(DirectPressResult.secondaryRefusal(.success, actions: []) == .refused,
+              "An empty supported-action list should produce one refusal")
+        check(DirectPressResult.secondaryRefusal(.success, actions: [kAXShowMenuAction, kAXPressAction]) == nil,
+              "An available secondary action must run")
+        check(DirectPressResult.secondaryRefusal(.cannotComplete, actions: nil) == nil,
+              "An unavailable list is not a refusal or a reason to retry the action")
+        check(DirectPressResult.secondaryRefusal(.invalidUIElement, actions: nil) == .stale,
+              "A stale handle must not be used for secondary dispatch")
+        let stale = DirectPressResult.action(.invalidUIElement)
+        check(stale.canRefresh(original, uniqueID: true), "Invalid handles may be refreshed")
+        check(!stale.canRefresh(original, uniqueID: false), "Original identifier was ambiguous")
+        check(!stale.canRefresh(blank, uniqueID: true), "Missing original identifier")
+        for error in [AXError.success, .cannotComplete, .failure, .actionUnsupported,
+                      .illegalArgument, .apiDisabled, .notImplemented] {
+            let result = DirectPressResult.action(error)
+            check(!result.canRefresh(original, uniqueID: true), "Never replay after \(error)")
+            check((result == .handled) == (error == .success || error == .cannotComplete),
+                  "Only success and ambiguous dispatches suppress the refusal hint")
+        }
+        print("Direct press passed \(checks) checks.")
+    }
+}

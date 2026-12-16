@@ -1,0 +1,513 @@
+import AppKit
+
+@MainActor
+private final class MenuRowPanel: NSPanel {
+    override var canBecomeKey: Bool { !ignoresMouseEvents }
+    override var canBecomeMain: Bool { false }
+}
+
+/// A narrow position indicator in the margin below the buttons.
+private final class RowScrollIndicator: NSView {
+    weak var scrollView: NSScrollView?
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard let scrollView, let document = scrollView.documentView else { return }
+        let visible = scrollView.documentVisibleRect
+        let travel = document.bounds.width - visible.width
+        guard travel > 0 else { return }
+        let fraction = min(1, max(0, visible.minX / travel))
+        let width = max(12, bounds.width * min(0.9, visible.width / document.bounds.width))
+        let thumb = NSRect(x: (bounds.width - width) * fraction, y: 0, width: width, height: bounds.height)
+        NSColor.labelColor.withAlphaComponent(0.08).setFill()
+        NSBezierPath(roundedRect: bounds, xRadius: 1, yRadius: 1).fill()
+        NSColor.labelColor.withAlphaComponent(0.32).setFill()
+        NSBezierPath(roundedRect: thumb, xRadius: 1, yRadius: 1).fill()
+    }
+}
+
+/// Accepts horizontal gestures and vertical mouse wheels on the same row.
+private final class IconScrollView: NSScrollView {
+    weak var indicator: RowScrollIndicator?
+
+    override func reflectScrolledClipView(_ cView: NSClipView) {
+        super.reflectScrolledClipView(cView)
+        indicator?.needsDisplay = true
+    }
+
+    override func scrollWheel(with event: NSEvent) {
+        guard let documentView, documentView.frame.width > contentSize.width else { return }
+        let x = event.scrollingDeltaX, y = event.scrollingDeltaY
+        let delta = abs(x) >= abs(y) ? x : y
+        guard delta != 0 else { return }
+        let step = event.hasPreciseScrollingDeltas ? delta : delta * 24
+        let destination = min(documentView.frame.width - contentSize.width,
+                              max(0, contentView.bounds.minX - step))
+        contentView.scroll(to: NSPoint(x: destination, y: 0))
+        reflectScrolledClipView(contentView)
+    }
+}
+
+/// The top corner stays separate from the ordinal on duplicate menu items.
+private final class UnreadBadge: NSView {
+    private(set) var value = ""
+
+    static func count(_ value: String?, for owner: String) -> String? {
+        guard let value, BadgeTotal.eligible(owner) else { return nil }
+        let digits = value.hasSuffix("+") ? value.dropLast() : value[...]
+        guard let count = Int(digits), count > 0, String(count) == digits else { return nil }
+        return count > 99 ? "99+" : value
+    }
+
+    func show(_ value: String) {
+        self.value = value
+        let width: CGFloat = max(12, 4 + CGFloat(value.count) * 6)
+        frame = CGRect(x: 33 - width, y: 3, width: width, height: 12)
+        needsDisplay = true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let radius = bounds.height / 2
+        (NSColor.systemRed.blended(withFraction: 0.12, of: .black) ?? .systemRed).setFill()
+        NSBezierPath(roundedRect: bounds, xRadius: radius, yRadius: radius).fill()
+        let text = NSAttributedString(string: value, attributes: [
+            .font: NSFont.monospacedDigitSystemFont(ofSize: 9, weight: .bold),
+            .foregroundColor: NSColor.white
+        ])
+        let size = text.size()
+        text.draw(at: NSPoint(x: (bounds.width - size.width) / 2, y: (bounds.height - size.height) / 2))
+    }
+}
+
+private final class StatusDot: NSView {
+    var color: NSColor = .systemRed { didSet { needsDisplay = true } }
+
+    override func draw(_ dirtyRect: NSRect) {
+        color.setFill()
+        NSBezierPath(ovalIn: bounds).fill()
+    }
+}
+
+@MainActor
+private final class RowButton: NSButton {
+    override var acceptsFirstResponder: Bool { isEnabled }
+    override var canBecomeKeyView: Bool { acceptsFirstResponder && !isHiddenOrHasHiddenAncestor }
+    var activate: () -> Void = {}
+    var context: (() -> Void)?
+    var focusChanged: ((RowButton) -> Void)?
+    var keyboardSelection = false { didSet { needsDisplay = true } }
+    private var hovering = false { didSet { needsDisplay = true } }
+    private var tracking: NSTrackingArea?
+    private let originalTitle: String
+    private let icon = NSImageView(frame: .zero)
+    private var unread: UnreadBadge?
+    private var statusDot: StatusDot?
+    private let originalImage: NSImage
+    private let originalLength: CGFloat
+
+    init(image: NSImage, title: String, ordinal: Int? = nil, options: Bool = false) {
+        originalTitle = title
+        originalImage = image
+        originalLength = options ? 16 : (image.isTemplate ? 19 : 26)
+        super.init(frame: CGRect(x: 0, y: 0, width: 36, height: 36))
+        isBordered = false
+        focusRingType = .none
+        setButtonType(.momentaryChange)
+        bezelStyle = .regularSquare
+        self.image = image
+        imagePosition = .imageOnly
+        imageScaling = .scaleProportionallyDown
+        toolTip = title
+        setAccessibilityElement(true)
+        setAccessibilityRole(.button)
+        setAccessibilityLabel(title)
+        target = self
+        action = #selector(trigger)
+        let length = originalLength
+        icon.frame = CGRect(x: (36 - length) / 2, y: (36 - length) / 2, width: length, height: length)
+        icon.image = image
+        icon.contentTintColor = image.isTemplate ? .labelColor : nil
+        icon.imageScaling = .scaleProportionallyUpOrDown
+        icon.setAccessibilityElement(false)
+        addSubview(icon)
+        if let ordinal {
+            let label = NSTextField(labelWithString: "\(ordinal)")
+            label.font = .monospacedDigitSystemFont(ofSize: 9, weight: .bold)
+            label.alignment = .center
+            label.textColor = .white
+            label.wantsLayer = true
+            label.layer?.cornerRadius = 6.5
+            label.layer?.backgroundColor = NSColor(calibratedRed: 0.02, green: 0.38, blue: 0.42, alpha: 1).cgColor
+            label.frame = CGRect(x: ordinal >= 10 ? 17 : 21, y: 20, width: ordinal >= 10 ? 18 : 14, height: 13)
+            label.setAccessibilityElement(false)
+            addSubview(label)
+        }
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    func update(_ artwork: StatusArtwork?, count: String?) {
+        let embedded = count != nil && artwork?.image != nil && artwork?.mark == count.map(ArtworkMark.embeddedCount)
+        let visible = count == nil || embedded ? artwork : nil
+        let picture = visible?.image ?? originalImage
+        let mark = visible?.mark
+        if picture !== icon.image {
+            image = picture
+            icon.image = picture
+            icon.contentTintColor = picture.isTemplate ? .labelColor : nil
+        }
+        var title = originalTitle
+        if let count {
+            if !embedded {
+                let badge = unread ?? UnreadBadge(frame: .zero)
+                if unread == nil {
+                    badge.setAccessibilityElement(false)
+                    addSubview(badge)
+                    unread = badge
+                }
+                badge.show(count)
+            }
+            if count.hasSuffix("+") {
+                let number = count.dropLast()
+                title += " · " + L("More than \(number) unread messages", "超过 \(number) 条未读消息")
+            } else {
+                title += " · " + L(count == "1" ? "1 unread message" : "\(count) unread messages", "\(count) 条未读消息")
+            }
+        } else if mark == .blueDot {
+            title += " · " + L("Blue status dot", "蓝色状态点")
+        } else if mark == .redDot {
+            title += " · " + L("Red status dot", "红色状态点")
+        }
+        if count == nil || embedded {
+            unread?.removeFromSuperview()
+            unread = nil
+        }
+        if visible?.needsDot == true {
+            let dot = statusDot ?? StatusDot(frame: CGRect(x: 26, y: 3, width: 7, height: 7))
+            if statusDot == nil {
+                dot.setAccessibilityElement(false)
+                addSubview(dot)
+                statusDot = dot
+            }
+            dot.color = mark == .blueDot ? .systemBlue : .systemRed
+        } else {
+            statusDot?.removeFromSuperview()
+            statusDot = nil
+        }
+        let length: CGFloat = picture === originalImage ? originalLength : (picture.isTemplate ? 19 : 24)
+        let inset = (bounds.width - length) / 2
+        icon.frame = CGRect(x: unread == nil ? inset : inset - 2, y: unread == nil ? inset : inset + 3,
+                            width: length, height: length)
+        if toolTip != title {
+            toolTip = title
+            setAccessibilityLabel(title)
+        }
+    }
+
+    override func isAccessibilityFocused() -> Bool {
+        // The nonactivating panel can own keyboard focus while another app is active.
+        if keyboardSelection, let window, window.isKeyWindow, window.firstResponder === self { return true }
+        return super.isAccessibilityFocused()
+    }
+
+    @objc private func trigger() { activate() }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        super.hitTest(point) == nil ? nil : self
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let tracking { removeTrackingArea(tracking) }
+        let region = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+                                    owner: self)
+        addTrackingArea(region)
+        tracking = region
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        hovering = true
+        focusChanged?(self)
+    }
+    override func mouseExited(with event: NSEvent) { hovering = false }
+    override func rightMouseDown(with event: NSEvent) { (context ?? activate)() }
+    override func mouseDown(with event: NSEvent) {
+        if event.modifierFlags.contains(.control) {
+            (context ?? activate)()
+        } else {
+            super.mouseDown(with: event)
+        }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        // Images and number badges are separate views so their sizes do not
+        // change when an app supplies a larger icon or a longer status title.
+        guard keyboardSelection || hovering || isHighlighted else { return }
+        let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 11, yRadius: 11)
+        NSColor.labelColor.withAlphaComponent(isHighlighted ? 0.22 : 0.11).setFill()
+        path.fill()
+        if keyboardSelection {
+            NSColor.keyboardFocusIndicatorColor.setStroke()
+            path.lineWidth = 2
+            path.stroke()
+        }
+    }
+}
+
+@MainActor
+final class Drawer {
+    private let panel = MenuRowPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
+                                     backing: .buffered, defer: false)
+    private var buttons: [RowButton] = []
+    private var badgeTargets: [String: RowButton] = [:]
+    private var owners: [String] = []
+    private var groupIndices: [String: [Int]] = [:]
+    private var artwork: [Int: StatusArtwork] = [:]
+    private var counts: [String: String] = [:]
+    private var highlighted: Int?
+    private var monitorsOutsideClicks = true
+    private var globalMonitor: Any?
+    private var localMonitor: Any?
+    private(set) var anchor: BarAnchor?
+    var didClose: (() -> Void)?
+    var didClearCount: ((String) -> Void)?
+    var isVisible: Bool { panel.isVisible }
+
+    init() {
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = true
+        panel.isReleasedWhenClosed = false
+        panel.hidesOnDeactivate = false
+        panel.isMovable = false
+        panel.animationBehavior = .none
+        panel.level = .popUpMenu
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient, .ignoresCycle]
+        panel.setAccessibilityLabel(L("Tuckbar menu bar", "Tuckbar 菜单栏"))
+        panel.identifier = NSUserInterfaceItemIdentifier("TuckbarDrawer")
+        panel.title = "Tuckbar"
+    }
+
+    func show(_ entries: [DrawerEntry], below anchor: BarAnchor,
+              open: @escaping (MenuItemRef, Bool) -> Void,
+              options: @escaping (NSButton) -> Void) {
+        if isVisible { close() }
+        self.anchor = anchor
+        let content = makeContent(entries, widthLimit: anchor.screen.frame.width - 16, open: open, options: options)
+        let rect = BarLayout.frame(for: content.frame.size, below: anchor.frame, on: anchor.screen.frame)
+        panel.setFrame(rect, display: false)
+        panel.contentView = content
+        panel.invalidateShadow()
+        if panel.canBecomeKey {
+            panel.makeKeyAndOrderFront(nil)
+        } else {
+            panel.orderFrontRegardless()
+        }
+        if monitorsOutsideClicks { installMonitors() }
+    }
+
+    func updateBadges(_ badges: [String: String]) {
+        for owner in badgeTargets.keys {
+            let count = UnreadBadge.count(badges[owner], for: owner)
+            guard counts[owner] != count else { continue }
+            if count == nil {
+                // A fresh frame, never one cached under an old count, must
+                // establish the next colored status.
+                for index in groupIndices[owner] ?? [] { artwork[index] = nil }
+            }
+            counts[owner] = count
+            render(owner)
+            if count == nil { didClearCount?(owner) }
+        }
+    }
+
+    func updateArtwork(_ value: StatusArtwork?, at index: Int) {
+        guard owners.indices.contains(index) else { return }
+        artwork[index] = value
+        render(owners[index])
+    }
+
+    private func render(_ owner: String) {
+        let count = counts[owner]
+        var showedDot = false
+        for index in groupIndices[owner] ?? [] {
+            let button = buttons[index]
+            let first = button === badgeTargets[owner]
+            var frame = artwork[index]
+            if let count {
+                // Prefer exactly one legible number. Secondary buttons must
+                // not reintroduce a dot or an independent embedded count.
+                if !first || frame?.mark != .embeddedCount(count) { frame = nil }
+            } else if case .embeddedCount = frame?.mark {
+                frame = nil
+            } else if frame?.mark == .blueDot || frame?.mark == .redDot {
+                if showedDot { frame = nil }
+                showedDot = true
+            }
+            button.update(frame, count: first ? count : nil)
+        }
+    }
+
+    func statusImageWidthChanged(by delta: CGFloat) {
+        guard let anchor, delta.isFinite, delta != 0 else { return }
+        let width = anchor.frame.width + delta
+        guard width.isFinite, width > 0 else { return }
+        // Only adjust the area excluded from outside clicks. Keep the open row still.
+        var frame = anchor.frame
+        frame.origin.x = frame.maxX - width
+        frame.size.width = width
+        self.anchor = BarAnchor(frame: frame, screen: anchor.screen)
+    }
+
+    func close() {
+        if let monitor = globalMonitor { NSEvent.removeMonitor(monitor) }
+        if let monitor = localMonitor { NSEvent.removeMonitor(monitor) }
+        globalMonitor = nil
+        localMonitor = nil
+        panel.orderOut(nil)
+        panel.contentView = nil
+        buttons.removeAll()
+        badgeTargets.removeAll()
+        owners.removeAll()
+        groupIndices.removeAll()
+        artwork.removeAll()
+        counts.removeAll()
+        highlighted = nil
+        anchor = nil
+        didClose?()
+    }
+
+    private func makeContent(_ entries: [DrawerEntry], widthLimit: CGFloat,
+                             open: @escaping (MenuItemRef, Bool) -> Void,
+                             options: @escaping (NSButton) -> Void) -> NSView {
+        let gap: CGFloat = 2
+        let pitch: CGFloat = 38
+        let itemWidth = pitch * CGFloat(entries.count) - gap
+        let height: CGFloat = 46
+        let maxVisible = max(1, Int((widthLimit - 58) / pitch))
+        let scrollable = entries.count > maxVisible
+        let clipWidth = scrollable ? CGFloat(maxVisible) * pitch - gap : max(0, itemWidth)
+        let size = CGSize(width: 7 + clipWidth + 49, height: height)
+        let canvas = NSView(frame: NSRect(origin: .zero, size: size))
+        let scroll = IconScrollView(frame: CGRect(x: 7, y: 5, width: clipWidth, height: 36))
+        scroll.drawsBackground = false
+        scroll.borderType = .noBorder
+        scroll.hasVerticalScroller = false
+        scroll.hasHorizontalScroller = false
+        scroll.verticalScrollElasticity = .none
+        scroll.horizontalScrollElasticity = .none
+        let icons = NSView(frame: CGRect(x: 0, y: 0, width: max(0, itemWidth), height: 36))
+        for (index, entry) in entries.enumerated() {
+            let button = RowButton(image: entry.icon, title: entry.title, ordinal: entry.ordinal)
+            owners.append(entry.item.bundleID)
+            groupIndices[entry.item.bundleID, default: []].append(index)
+            if badgeTargets[entry.item.bundleID] == nil { badgeTargets[entry.item.bundleID] = button }
+            button.setFrameOrigin(NSPoint(x: CGFloat(index) * pitch, y: 0))
+            button.activate = { open(entry.item, false) }
+            button.context = { open(entry.item, true) }
+            button.focusChanged = { [weak self] _ in self?.highlight(nil) }
+            icons.addSubview(button)
+            buttons.append(button)
+        }
+        scroll.documentView = icons
+        canvas.addSubview(scroll)
+        if scrollable {
+            let inset = min(14, clipWidth / 6)
+            let indicator = RowScrollIndicator(frame: NSRect(x: 7 + inset, y: 2,
+                                                              width: clipWidth - 2 * inset, height: 2))
+            indicator.scrollView = scroll
+            scroll.indicator = indicator
+            canvas.addSubview(indicator)
+        }
+
+        let divider = NSBox(frame: NSRect(x: clipWidth + 12, y: 13, width: 1, height: 20))
+        divider.boxType = .separator
+        canvas.addSubview(divider)
+        let settings = RowButton(image: NSImage(systemSymbolName: "slider.horizontal.3",
+                                               accessibilityDescription: nil) ?? NSImage(),
+                                 title: L("Tuckbar options", "Tuckbar 选项"), options: true)
+        settings.setFrameOrigin(NSPoint(x: size.width - 41, y: 5))
+        settings.activate = { [weak settings] in
+            if let settings { options(settings) }
+        }
+        settings.focusChanged = { [weak self] _ in self?.highlight(nil) }
+        buttons.append(settings)
+        canvas.addSubview(settings)
+        #if canImport(AppKit, _version: 2685)
+        if #available(macOS 26, *) {
+            let glass = NSGlassEffectView(frame: canvas.frame)
+            glass.cornerRadius = height / 2
+            glass.contentView = canvas
+            return glass
+        }
+        #endif
+        let effect = NSVisualEffectView(frame: canvas.frame)
+        effect.material = .popover
+        effect.state = .active
+        effect.blendingMode = .behindWindow
+        effect.wantsLayer = true
+        effect.layer?.cornerRadius = height / 2
+        effect.layer?.masksToBounds = true
+        effect.addSubview(canvas)
+        return effect
+    }
+
+    private func highlight(_ index: Int?) {
+        if let previous = highlighted { buttons[previous].keyboardSelection = false }
+        highlighted = index
+        if let index {
+            let button = buttons[index]
+            button.keyboardSelection = true
+            button.scrollToVisible(button.bounds)
+            // Our custom arrow and Tab handling bypasses AppKit's key-view loop.
+            if panel.firstResponder !== button, panel.makeFirstResponder(button),
+               panel.firstResponder === button, panel.isKeyWindow {
+                NSAccessibility.post(element: button, notification: .focusedUIElementChanged)
+            }
+        } else if panel.firstResponder is RowButton {
+            panel.makeFirstResponder(nil)
+        }
+    }
+
+    private func handleKey(_ event: NSEvent) -> Bool {
+        guard !buttons.isEmpty, event.modifierFlags.intersection([.command, .control, .option]).isEmpty else {
+            return false
+        }
+        switch event.keyCode {
+        case 53:
+            close()
+        case 123, 124, 48:
+            let reverse = event.keyCode == 123 || (event.keyCode == 48 && event.modifierFlags.contains(.shift))
+            let count = buttons.count
+            let initial = highlighted ?? (reverse ? 0 : -1)
+            highlight((initial + (reverse ? -1 : 1) + count) % count)
+        case 36, 49, 76:
+            buttons[highlighted ?? 0].activate()
+        default:
+            return false
+        }
+        return true
+    }
+
+    private func outsideClick(at point: NSPoint) {
+        // The status button's own action will toggle the row.
+        guard let anchor, !anchor.frame.insetBy(dx: -2, dy: -2).contains(point) else { return }
+        close()
+    }
+
+    private func installMonitors() {
+        let clicks: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
+        globalMonitor = NSEvent.addGlobalMonitorForEvents(matching: clicks) { [weak self] _ in
+            self?.outsideClick(at: NSEvent.mouseLocation)
+        }
+        localMonitor = NSEvent.addLocalMonitorForEvents(matching: clicks.union(.keyDown)) { [weak self] event in
+            guard let self else { return event }
+            if event.type == .keyDown {
+                return self.handleKey(event) ? nil : event
+            }
+            if event.window !== self.panel {
+                self.outsideClick(at: NSEvent.mouseLocation)
+            }
+            return event
+        }
+    }
+}

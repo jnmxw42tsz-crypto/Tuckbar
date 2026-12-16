@@ -1,0 +1,333 @@
+import AppKit
+import ImageIO
+import UniformTypeIdentifiers
+
+// All frames are generated in memory. No installed apps, screen content,
+// Accessibility objects or preference domains participate in these checks.
+@main
+@MainActor
+enum StatusArtworkTests {
+    private static let chat = "com.openai.chat"
+    private static let codex = "com.openai.codex"
+    private static let weChat = "com.tencent.xinWeChat"
+    private static let other = "example.editor"
+    private static let meter = "com.bjango.istatmenus.status"
+    private static var checks = 0
+    private static var failures: [String] = []
+
+    private static func check(_ ok: Bool, _ message: String) {
+        checks += 1
+        if !ok { failures.append(message) }
+    }
+
+    private typealias Pixel = (UInt8, UInt8, UInt8, UInt8)
+    private static let clear: Pixel = (0, 0, 0, 0)
+    private static let black: Pixel = (0, 0, 0, 255)
+    private static let white: Pixel = (255, 255, 255, 255)
+    private static let gray: Pixel = (128, 128, 128, 255)
+    private static let blue: Pixel = (0, 110, 240, 255)
+    private static let red: Pixel = (230, 45, 53, 255)
+
+    private static func raster(_ type: UTType, width: Int = 32, height: Int = 32,
+                               frames: Int = 1, orientation: Int = 1,
+                               pixel: (Int, Int) -> Pixel) -> Data {
+        var bytes = [UInt8](repeating: 0, count: width * height * 4)
+        for y in 0..<height {
+            for x in 0..<width {
+                let i = (y * width + x) * 4
+                let (r, g, b, a) = pixel(x, y)
+                bytes[i] = r
+                bytes[i + 1] = g
+                bytes[i + 2] = b
+                bytes[i + 3] = a
+            }
+        }
+        let image = CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32,
+                            bytesPerRow: width * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                            bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue)
+                                .union(.byteOrder32Big),
+                            provider: CGDataProvider(data: Data(bytes) as CFData)!, decode: nil,
+                            shouldInterpolate: false, intent: .defaultIntent)!
+        let result = NSMutableData()
+        let writer = CGImageDestinationCreateWithData(result, type.identifier as CFString, frames, nil)!
+        let properties = [kCGImagePropertyOrientation: orientation] as CFDictionary
+        for _ in 0..<frames { CGImageDestinationAddImage(writer, image, properties) }
+        precondition(CGImageDestinationFinalize(writer), "Could not encode synthetic status image.")
+        return result as Data
+    }
+
+    private static func checkDecoding() {
+        for bytes in [Data(), Data("invalid raster".utf8), Data([0x89, 0x50, 0x4e, 0x47])] {
+            check(StatusBitmap(bytes, owner: chat) == nil, "Empty or invalid data should clear the frame.")
+        }
+        let pages = raster(.tiff, frames: 2) { _, _ in black }
+        let rotated = raster(.tiff, orientation: 6) { _, _ in black }
+        check(StatusBitmap(pages, owner: chat) == nil, "A TIFF with two pages is ambiguous.")
+        check(StatusBitmap(rotated, owner: chat) == nil, "A rotated TIFF needs an explicit orientation policy.")
+        var oversized = raster(.png) { _, _ in black }
+        oversized.append(Data(repeating: 0, count: 512 * 1024 + 1 - oversized.count))
+        check(StatusBitmap(oversized, owner: chat) == nil, "Encoded input over 512 KiB should be discarded.")
+
+        for type in [UTType.png, .tiff] {
+            let sizes = [(8, 8, true), (7, 8, false), (8, 7, false), (512, 86, true),
+                         (513, 86, false), (86, 256, true), (86, 257, false), (48, 8, true), (49, 8, false),
+                         (8, 24, true), (8, 25, false)]
+            for (width, height, valid) in sizes {
+                let raw = raster(type, width: width, height: height) { x, y in x == y ? black : clear }
+                let result = StatusBitmap(raw, owner: chat)
+                check((result != nil) == valid, "Unexpected \(type.identifier) dimensions \(width) x \(height).")
+            }
+            for alpha: UInt8 in [0, 31, 95] {
+                let faint = raster(type) { _, _ in (0, 0, 0, alpha) }
+                check(StatusBitmap(faint, owner: chat) == nil, "No visible ink at alpha \(alpha).")
+            }
+            for (color, isTemplate) in [(black, true), (white, true), (gray, false)] {
+                let raw = raster(type) { x, y in x == y ? color : clear }
+                let result = StatusBitmap(raw, owner: chat)
+                check(result?.template == isTemplate && result?.image().isTemplate == isTemplate,
+                      "Template flag changed when creating an NSImage.")
+                check(result?.image().size == NSSize(width: 32, height: 32), "Image dimensions changed.")
+                check(result?.coloredDot == nil, "A neutral symbol carried a colored dot.")
+                let symbol = result?.image()
+                check(!StatusArtwork(image: symbol, mark: nil).needsDot, "An unlabeled symbol requested a dot.")
+                for mark in [ArtworkMark.blueDot, .redDot] {
+                    check(StatusArtwork(image: symbol, mark: mark).needsDot == isTemplate,
+                          "Only template symbols should receive an explicit color overlay.")
+                }
+            }
+            let opaque = raster(type) { _, _ in black }
+            check(StatusBitmap(opaque, owner: weChat)?.template == false, "Opaque backgrounds cannot be templates.")
+        }
+    }
+
+    private enum Shape: CaseIterable {
+        case disk, smallDisk, square, stripe, isolatedPixel, outline, left, low, large, noGlyph, multicolor
+        // Both have a square 8 x 8 bounding box and 75% coverage, but no filled center.
+        case divided, hollow
+        // Single runs can also describe a slanted bar or a narrow waist.
+        case slanted, pinched
+    }
+
+    private static func glyph(_ color: Pixel, _ shape: Shape, type: UTType) -> Data {
+        let side = shape == .large ? 18 : (shape == .smallDisk ? 4 : 8)
+        let left = shape == .left ? 2 : 26
+        let top = shape == .low ? 24 : 6
+        return raster(type, width: 48) { x, y in
+            if shape == .multicolor && x == 2 && (3...8).contains(y) { return (0, 255, 0, 255) }
+            let u = x - left, v = y - top
+            if (0..<side).contains(u), (0..<side).contains(v) {
+                let dx = 2 * u + 1 - side, dy = 2 * v + 1 - side
+                let filled: Bool
+                switch shape {
+                case .square: filled = true
+                case .stripe: filled = v < 2
+                case .isolatedPixel: filled = u == 0 && v == 0
+                case .outline: filled = u == 0 || v == 0 || u == 7 || v == 7
+                case .divided: filled = u < 3 || u > 4
+                case .hollow: filled = !(2...5).contains(u) || !(2...5).contains(v)
+                case .slanted: filled = (0..<6).contains(u - v / 3)
+                case .pinched: filled = !(3...4).contains(v) || (3...4).contains(u)
+                default: filled = dx * dx + dy * dy <= side * side
+                }
+                if filled { return color }
+            }
+            return shape != .noGlyph && (12..<24).contains(x) && (8..<24).contains(y) ? gray : clear
+        }
+    }
+
+    private static func checkDots() {
+        for type in [UTType.png, .tiff] {
+            // A neutral symbol with a cyan-blue status disk at its right,
+            // centered vertically. No app assets participate in this test.
+            for diameter in [5, 10] {
+                let sample = raster(type, width: 6 * diameter, height: 4 * diameter) { x, y in
+                    let offset = diameter.isMultiple(of: 2) ? 1 : 0
+                    let u = (x - 5 * diameter) * 2 + offset, v = (y - 2 * diameter) * 2 + offset
+                    if u * u + v * v <= diameter * diameter { return (26, 220, 222, 255) }
+                    return x >= diameter && x < diameter * 4 && y > diameter && y < diameter * 3 ? black : clear
+                }
+                let current = ArtworkFrame(owner: codex, data: sample)
+                check(current?.mark == .blueDot && current?.presentation().needsDot == false,
+                      "Centered cyan-blue status disk lost at diameter \(diameter).")
+                check(ArtworkFrame(owner: weChat, data: sample, previous: current)?.mark == nil,
+                      "Identical pictures across owners must not reuse a color classification.")
+            }
+            for (owner, color, expected) in [
+                (codex, (0, 0, 255, 255), ArtworkMark.blueDot),
+                (chat, (0, 200, 255, 255), nil),
+                (codex, (0, 230, 255, 255), nil),
+                (codex, (155, 10, 250, 255), nil),
+                (weChat, (255, 0, 0, 255), .redDot),
+                (weChat, (255, 160, 0, 255), nil),
+                (weChat, (240, 30, 135, 255), nil)
+            ] as [(String, Pixel, ArtworkMark?)] {
+                let image = StatusBitmap(glyph(color, .disk, type: type), owner: owner)
+                check(image != nil && image?.coloredDot == expected,
+                      "Misidentified status color \(color) from \(owner).")
+            }
+        }
+        for type in [UTType.png, .tiff] {
+            for (color, owners, mark) in [(blue, [chat, codex], ArtworkMark.blueDot), (red, [weChat], .redDot)] {
+                for shape in Shape.allCases {
+                    let raw = glyph(color, shape, type: type)
+                    for owner in owners {
+                        let decoded = StatusBitmap(raw, owner: owner)
+                        check(decoded != nil && decoded?.template == false, "Lost visible \(shape) glyph.")
+                        check(decoded?.coloredDot == (shape == .disk || shape == .smallDisk ? mark : nil),
+                              "\(type.identifier) \(owner) \(shape) misclassified as \(String(describing: decoded?.coloredDot)).")
+                    }
+                }
+                let bytes = glyph(color, .disk, type: type)
+                let unrelated = [other, meter, "com.tencent.qq", chat + ".helper", weChat + ".share"]
+                for owner in [chat, codex, weChat] + unrelated where !owners.contains(owner) {
+                    let decoded = StatusBitmap(bytes, owner: owner)
+                    check(decoded != nil && decoded?.coloredDot == nil, "Wrong owner accepted \(mark) for \(owner).")
+                }
+                for owner in owners {
+                    let image = StatusBitmap(bytes, owner: owner)?.image()
+                    check(!StatusArtwork(image: image, mark: mark).needsDot, "A complete frame must not receive another dot.")
+                    check(StatusArtwork(image: nil, mark: mark).needsDot, "An explicit label needs a dot after image loss.")
+                    check(StatusBitmap(Data(), owner: owner) == nil, "A missing source retained the last frame.")
+                    let cleared = StatusBitmap(glyph(gray, .disk, type: type), owner: owner)
+                    check(cleared != nil && cleared?.coloredDot == nil, "A neutral replacement retained \(mark).")
+                    check(StatusBitmap(bytes, owner: owner)?.coloredDot == mark, "The signal failed to recover.")
+                }
+            }
+        }
+        check(!StatusArtwork(image: nil, mark: nil).needsDot, "An absent source invented a dot.")
+    }
+
+    private static func checkLabels() {
+        for labels in [[], [""], ["WeChat"], ["ChatGPT", "0"], ["●"], ["syncing"]] {
+            check(ArtworkMark.permitsAlternateArtwork(after: labels), "A neutral label blocked verified artwork.")
+        }
+        for (owner, labels) in [(codex, [" No Blue Dot\n"]), (weChat, ["无红点"]), (chat, ["No status dot"]),
+                                (weChat, ["红点", "No dot"]), (codex, ["🔵", "红色圆点"]),
+                                (codex, ["red dot"]), (weChat, ["蓝点"])] {
+            check(ArtworkFrame(owner: owner, data: nil, buttonLabels: labels) == nil &&
+                  !ArtworkMark.permitsAlternateArtwork(after: labels),
+                  "An explicit clear, conflict or wrong color could be replaced by an alternate dot.")
+        }
+        for owner in [chat, codex, weChat, other, "com.tencent.qq"] {
+            for text in ["🔵", "  Blue Dot\n", "蓝色圆点", "蓝点"] {
+                let expected: ArtworkMark? = owner == chat || owner == codex ? .blueDot : nil
+                check(ArtworkMark.dot(in: [text], owner: owner) == expected, "Wrong blue label owner.")
+            }
+            for text in ["🔴", " RED DOT ", "红点", "红色圆点"] {
+                check(ArtworkMark.dot(in: [text], owner: owner) == (owner == weChat ? .redDot : nil), "Wrong red label owner.")
+            }
+            for ambiguous in [[], [""], ["●"], ["•"], ["7"], ["syncing"], ["blue dot", "红点"],
+                              ["blue dot", "No blue dot"], ["红点", "无红点"], ["红色圆点", "No dot"],
+                              ["blue dot", "无状态点"], ["red dot", "No status dot"],
+                              ["red dot 4"], ["not a blue dot"], [String(repeating: " ", count: 33) + "🔵"]] {
+                check(ArtworkMark.dot(in: ambiguous, owner: owner) == nil, "Accepted an ambiguous label.")
+            }
+        }
+        check(ArtworkMark.dot(in: ["0", "blue dot"], owner: codex) == .blueDot,
+              "A numeric field says nothing about an independent blue status.")
+        check(ArtworkMark.dot(in: ["0", "red dot"], owner: weChat) == .redDot,
+              "A red dot can coexist with zero countable messages.")
+        for raw in ["3", "0", "badge 0", "badge 00", "badge 01", "badge 100", "badge 4++", "badge: -2",
+                    "badge: 1.5", "badge ９", "badge: +4", "badge 7 tasks", "角标：•", "  ",
+                    "badge 8" + String(repeating: " ", count: 41)] {
+            check(ArtworkMark.embedded(in: [raw], owner: weChat) == nil, "Accepted invalid embedded text \(raw).")
+        }
+        for (labels, count) in [(["badge 1"], "1"), (["Badge: 5", "角标 5"], "5"),
+                                (["  角标：99+  ", "red dot"], "99+"), (["Badge 4+"], "4+")] {
+            let mark = ArtworkMark.embedded(in: labels, owner: weChat)
+            check(mark == .embeddedCount(count), "Explicit embedded badge lost in mixed labels.")
+            check(!StatusArtwork(image: nil, mark: mark).needsDot, "An embedded count was mistaken for a separate dot.")
+            for owner in [chat, codex, other, meter] {
+                check(ArtworkMark.embedded(in: labels, owner: owner) == nil, "Ineligible embedded count.")
+            }
+        }
+        let mixed = ["red dot", "badge 7"]
+        let redPixels = glyph(red, .disk, type: .png)
+        let frame = ArtworkFrame(owner: weChat, data: redPixels, imageLabels: mixed)
+        check(frame?.bitmap?.coloredDot == .redDot && ArtworkMark.dot(in: mixed, owner: weChat) == .redDot,
+              "Expected a visible dot and an explicit text signal in the mixed frame.")
+        check(frame?.mark == .redDot && frame?.presentation().needsDot == false,
+              "A solid dot cannot stand in for a number even if a label still says badge 7.")
+        let plain = glyph(gray, .disk, type: .png)
+        let stamped = ArtworkFrame(owner: weChat, data: plain, imageLabels: ["badge 2"])
+        check(stamped?.mark == .embeddedCount("2"), "Trust explicit image badge labels.")
+        let relabeled = ArtworkFrame(owner: weChat, data: plain, buttonLabels: ["badge 2"], previous: stamped)
+        check(relabeled != nil && relabeled?.mark == nil,
+              "New signal must replace an old mark even when the raster is unchanged.")
+        check(ArtworkFrame(owner: weChat, data: nil, imageLabels: ["badge 2"]) == nil,
+              "No image means no embedded badge.")
+        check(ArtworkFrame(owner: weChat, data: nil, buttonLabels: ["红点"])?.presentation().needsDot == true,
+              "Explicit status without pixels still needs its own dot.")
+        check(ArtworkFrame(owner: codex, data: nil, buttonLabels: ["红点", "99"]) == nil,
+              "ChatGPT can never acquire a synthesized red dot from text or a number.")
+        check(ArtworkFrame(owner: weChat, data: Data(), imageLabels: ["红点"]) == nil,
+              "A malformed image response must fall back without a stale mark.")
+        for pair in [["badge 3", "badge 4"], ["badge 3", "badge 3+"]] {
+            check(ArtworkMark.embedded(in: pair, owner: weChat) == nil, "Conflicting counts must remain unresolved.")
+        }
+        for label in ["blue dot", "🔴", "0", "5++", "-1", "4%", String(repeating: "9", count: 80)] {
+            check(BadgeTotal.display([weChat: label, chat: "12", codex: "8"]) == nil, "Invalid unread total.")
+        }
+        check(BadgeTotal.display([weChat: "9+", "com.tencent.qq": "8", chat: "42"]) == "17+", "Lower bound lost.")
+        check(BadgeTotal.display([weChat: "99", "com.tencent.qq": "1"]) == "99+", "Total did not saturate.")
+    }
+
+    private static func checkBadgeHistory() {
+        let bytes = glyph(gray, .disk, type: .png)
+        let alternate = glyph(gray, .disk, type: .tiff)
+        func stamp(_ value: String?, data: Data = bytes, owner: String? = nil) -> ArtworkFrame? {
+            ArtworkFrame(owner: owner ?? weChat, data: data, imageLabels: value.map { ["badge \($0)"] } ?? [])
+        }
+        var history = EmbeddedBadgeHistory()
+        let two = stamp("2"), three = stamp("3")
+        check(history.verified(two)?.mark == .embeddedCount("2"), "Lost a fresh stamped image.")
+        check(history.verified(two)?.mark == .embeddedCount("2"), "An identical reading must stay usable.")
+        check(history.verified(three) == nil, "Reused earlier pixels for a changed count.")
+        check(history.verified(nil) == nil && history.verified(three) == nil,
+              "One missed sample let a stale stamp return.")
+        check(history.verified(two) == nil, "Returning to an earlier label cannot resolve conflicting pixels.")
+        check(history.verified(stamp("3", data: alternate)) == nil, "Re-encoding is not a redraw.")
+        let fresh = glyph(gray, .square, type: .png)
+        check(history.verified(stamp("3", data: fresh))?.mark == .embeddedCount("3"),
+              "Fresh pixels should restore the live number.")
+        check(history.verified(stamp(nil, data: fresh)) == nil, "Removing a label exposed the old number.")
+        check(history.verified(stamp(nil, data: fresh)) == nil, "Repeated missing labels exposed the old number.")
+        check(history.verified(stamp(nil))?.bitmap != nil, "Fresh plain artwork failed to recover.")
+        check(history.verified(stamp("99+")) == nil, "Changing metadata alone cannot stamp a plain image.")
+        check(history.verified(stamp("3", owner: "com.tencent.qq"))?.mark == .embeddedCount("3"),
+              "One owner's history leaked to another owner.")
+        history = EmbeddedBadgeHistory()
+        check(history.verified(three)?.mark == .embeddedCount("3"), "A new session inherited old evidence.")
+    }
+
+    private static func checkPins() {
+        let own = "local.tuckbar.MenuDrawer"
+        var pins = MenuBarPins(saved: ["", "bad id", own, other, other, meter, "com.apple.example",
+                                        "com.surteesstudios.Bartender", chat])
+        check(pins.saved == [chat, other] && pins.groupState == .mixed, "Sanitize saved pin identifiers.")
+        pins.toggleLiveApps()
+        check(pins.groupState == .on && pins.identifiers == [chat, codex, weChat, other], "Complete mixed group.")
+        let running: Set<String> = [chat, weChat, other, meter, own, "example.hide", "com.apple.test"]
+        let plan = pins.filter(requested: running.union(["example.gone"]), running: running, ownID: own)
+        check(plan.hidden == ["example.hide"] && plan.allowed.isDisjoint(with: plan.hidden), "Wrong hidden set.")
+        check(plan.allowed.isSuperset(of: [chat, codex, weChat, other, meter, own]), "Lost a native or relaunch exception.")
+        pins = MenuBarPins(saved: pins.saved)
+        pins.toggleLiveApps()
+        check(pins.saved == [other] && pins.groupState == .off, "Clearing the group removed an independent pin.")
+        pins.toggle(meter)
+        check(pins.keepsVisible(meter) && pins.saved == [other], "iStat must stay native without saving a pin.")
+        pins.toggle(other)
+        check(pins.saved.isEmpty, "Last pin failed to clear.")
+    }
+
+    static func main() {
+        checkDecoding()
+        checkDots()
+        checkLabels()
+        checkBadgeHistory()
+        checkPins()
+        for failure in failures { print("FAIL \(failure)") }
+        if !failures.isEmpty { exit(1) }
+        print("Status artwork passed \(checks) checks.")
+    }
+}

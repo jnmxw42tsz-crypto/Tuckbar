@@ -1,0 +1,99 @@
+<svg xmlns:xlink="http://www.w3.org/1999/xlink" xmlns="http://www.w3.org/2000/svg" width="1040" height="264" viewBox="0 0 1040 264" role="img" aria-labelledby="title desc">
+  <title id="title">Tuckbar with its second row open</title>
+  <desc id="desc">Illustration of the Tuckbar tray, a total of three, six example items and the settings button. The chat item carries the same sample count.</desc>
+  <defs>
+    <linearGradient id="sea" x1="0" y1="0.7" x2="1" y2="0.2">
+      <stop stop-color="#037f92"/>
+      <stop offset=".51" stop-color="#2ebdbd"/>
+      <stop offset="1" stop-color="#8adfc8"/>
+    </linearGradient>
+    <linearGradient id="wave" x1="0" y1="0" x2=".9" y2=".1">
+      <stop stop-color="#a8ffe0"/>
+      <stop offset=".48" stop-color="#38d5cd"/>
+      <stop offset="1" stop-color="#249dbe"/>
+    </linearGradient>
+    <linearGradient id="glass" x2=".1" y2="1">
+      <stop stop-color="#fff" stop-opacity=".97"/>
+      <stop offset="1" stop-color="#eaf9fb" stop-opacity=".89"/>
+    </linearGradient>
+    <linearGradient id="bar" x2="1" y2="0">
+      <stop stop-color="#cff4f0"/>
+      <stop offset=".55" stop-color="#def5f4"/>
+      <stop offset="1" stop-color="#e5f6f0"/>
+    </linearGradient>
+    <filter id="shadow" x="-.2" y="-.6" width="1.4" height="2.5" color-interpolation-filters="sRGB">
+      <feGaussianBlur stdDeviation="12"/>
+    </filter>
+    <clipPath id="edge"><rect width="1040" height="264" rx="26"/></clipPath>
+    <path id="three" d="M-5.7-5.9C-5-10.6 5.7-10.7 5.7-5.3Q5.7-1 .3-.7Q6.6-.3 6.2 4.5C5.9 10.9-6 10.5-6.4 5.1M-2-.6H0" fill="none" stroke="white" stroke-width="3.8" stroke-linecap="round"/>
+  </defs>
+  <g clip-path="url(#edge)">
+    <rect width="1040" height="264" fill="url(#sea)"/>
+    <path d="M-40 272Q193 238 375 88T970 8L930 378H-40" fill="#096c9d" opacity=".38"/>
+    <path d="M-20 158C145 164 192 52 352 63C548 77 708 340 1093 128V340H-20" fill="url(#wave)"/>
+    <path d="M-20 306C173 302 301 99 542 156S919 211 1088 61V330H-20" fill="#007491" opacity=".4"/>
+    <path d="M-5 315C317 367 491 144 688 199S929 222 1060 158V311H-5" fill="#55e2d7" opacity=".63"/>
+    <path d="M0 0H1040V76H0Z" fill="url(#bar)"/>
+    <path d="M0 76H1040" stroke="#234c50" stroke-opacity=".17" stroke-width="2"/>
+    <rect x="457" y="7" width="126" height="62" rx="17" fill="#003d44" fill-opacity=".12"/>
+    <g fill="#142124">
+      <!-- The same three dots and tray as TuckbarMark.drawTray. -->
+      <g transform="translate(478 59) scale(2.34 -2.34)">
+        <circle cx="3.5" cy="12" r="1.8"/><circle cx="9" cy="12" r="1.8"/><circle cx="14.5" cy="12" r="1.8"/>
+        <path d="M2 7.5V6.5C2 5.12 3.12 4 4.5 4H13.5C14.88 4 16 5.12 16 6.5V7.5" fill="none" stroke="#142124" stroke-width="2" stroke-linecap="round"/>
+      </g>
+      <circle cx="544" cy="38" r="19" fill="#dc2433"/>
+      <use xlink:href="#three" transform="translate(544 38)"/>
+      <g transform="translate(639 38)" stroke="#142124" fill="none" stroke-linecap="round">
+        <rect x="-24" y="-12" width="45" height="24" rx="6" stroke-width="3" opacity=".7"/>
+        <rect x="-20" y="-8" width="32" height="16" rx="3" fill="#142124" stroke="none"/>
+        <path d="M26-4Q29 0 26 4" stroke-width="3"/>
+      </g>
+      <path fill-rule="evenodd" d="M694 30Q719 7 744 30L739 35Q719 17 699 35ZM702 38Q719 22 736 38L731 43Q719 32 707 43ZM710 46Q719 38 728 46L719 56Z"/>
+      <g transform="translate(794 38)">
+        <circle r="13" cy="-3" cx="-3" stroke="#142124" stroke-width="4.5" fill="none"/>
+        <path d="M7 7L18 18" stroke="#142124" stroke-width="5" stroke-linecap="round"/>
+      </g>
+      <g transform="translate(867 38)">
+        <rect x="-18" y="-18" width="36" height="15" rx="7.5"/>
+        <circle cx="10" cy="-10.5" r="5" fill="#e5f6f0"/>
+        <rect x="-16" y="5" width="32" height="12" rx="6" stroke="#142124" stroke-width="3.3" fill="none"/>
+        <circle cx="-9.5" cy="11" r="4"/>
+      </g>
+      <text x="996" y="51" font-family="Helvetica Neue,Arial,sans-serif" font-size="37" font-weight="500" text-anchor="end">9:41</text>
+    </g>
+    <rect x="201" y="105" width="638" height="106" rx="53" fill="#04384b" opacity=".36" filter="url(#shadow)"/>
+    <rect x="197" y="89" width="646" height="109" rx="54.5" fill="url(#glass)" stroke="white" stroke-opacity=".9" stroke-width="2.4"/>
+    <g stroke="#142124" stroke-width="4.2" stroke-linecap="round" stroke-linejoin="round" fill="none">
+      <g transform="translate(256 144)">
+        <path d="M-12 13H12C28 13 28-9 14-8C10-24-12-20-14-6C-28-5-24 13-12 13Z" fill="#142124" stroke="none"/>
+      </g>
+      <g transform="translate(345 144)">
+        <path d="M-17 8V-1A17 17 0 0 1 17-1V8"/>
+        <rect x="-18.5" y="1" width="8" height="16" rx="4" fill="#142124"/>
+        <rect x="10.5" y="1" width="8" height="16" rx="4" fill="#142124"/>
+      </g>
+      <g transform="translate(434 144)">
+        <path d="M-20 3V-3M-12 12V-12M-4 18V-18M4 7V-7M12 13V-13M20 4V-4" stroke-width="5"/>
+      </g>
+      <g transform="translate(523 144)">
+        <path d="M-20-1L20-18L8 19L-3 8L-11 14L-10 4Z" fill="#142124" stroke-width="2"/>
+        <path d="M-10 4L13-12L-4 7L-8 12Z" fill="#eaf8f9" stroke="none"/>
+      </g>
+      <g transform="translate(612 144)">
+        <circle cy="2" r="16.8"/><path d="M-5-21H5M0-20V-15M0-7V3L7 7M14-11L17-14"/>
+      </g>
+      <g transform="translate(696 137)">
+        <path d="M-18 7Q-23 3-23-3C-23-22 14-22 14-3C14 7 4 13-9 11L-20 16Z" stroke="none" fill="#142124"/>
+        <path d="M-5 8C-5-7 25-7 25 8Q25 14 21 17L23 24L15 20C5 22-5 17-5 8Z" stroke="#eaf8f9" stroke-width="3.4" fill="#142124"/>
+        <circle cx="26" cy="28" r="14.1" fill="#d82533" stroke="none"/>
+        <use xlink:href="#three" transform="translate(26 28) scale(.76)"/>
+      </g>
+      <path d="M752 120V168" stroke="#155668" stroke-opacity=".23" stroke-width="2.2"/>
+      <g transform="translate(795 144)" stroke-width="3.7">
+        <path d="M-16-12H16M-16 0H16M-16 12H16"/>
+        <g fill="#eef9f9"><circle cx="-6" cy="-12" r="4"/><circle cx="7" cy="0" r="4"/><circle cx="-3" cy="12" r="4"/></g>
+      </g>
+    </g>
+  </g>
+</svg>

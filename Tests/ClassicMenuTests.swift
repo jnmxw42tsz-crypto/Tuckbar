@@ -1,0 +1,155 @@
+import AppKit
+import ApplicationServices
+import Foundation
+
+/// These handles are local values. This suite never asks for Accessibility
+/// permission, inspects other applications, or sends an action.
+private struct ClassicFixture: DirectPressTarget, Equatable {
+    let handle: Int
+    var pid: pid_t = 17
+    var bundleID = "example.status"
+    var identifier = "primary"
+
+    func sameElement(as other: Self) -> Bool { handle == other.handle && pid == other.pid }
+}
+
+@main
+enum ClassicMenuTests {
+    static func main() {
+        var checks = 0
+        func check(_ ok: Bool, _ message: String) {
+            precondition(ok, message)
+            checks += 1
+        }
+
+        var frame = CGRect(x: -6017.5, y: -1080, width: 39.5, height: 22)
+        var position = CGPoint(x: 389, y: 4.5)
+        var size = CGSize(width: 23, height: 24)
+        let full = AXValueCreate(.cgRect, &frame)!
+        let point = AXValueCreate(.cgPoint, &position)!
+        let extent = AXValueCreate(.cgSize, &size)!
+        let missing = NSNull()
+        func rect(_ raw: AnyObject, _ origin: AnyObject, _ dimensions: AnyObject) -> CGRect? {
+            ClassicMenu.bounds(frame: raw, position: origin, size: dimensions)
+        }
+        check(rect(full, missing, missing) == frame, "Preserve offscreen and negative display coordinates")
+        check(rect(missing, point, extent) == CGRect(origin: position, size: size),
+              "An older extra can supply AXPosition and AXSize alone")
+        check(rect(missing, point, missing) == nil, "Never infer an extra's width")
+        check(rect(missing, missing, extent) == nil, "Never invent a position")
+        check(rect(missing, extent, point) == nil, "Reject malformed AX value types")
+        for var bad in [CGRect.zero, CGRect.infinite, CGRect.null,
+                        CGRect(x: CGFloat.infinity, y: 0, width: 15, height: 22),
+                        CGRect(x: 100, y: 2, width: -1, height: 22),
+                        CGRect(x: 100, y: 2, width: 28, height: CGFloat.nan)] {
+            let value = AXValueCreate(.cgRect, &bad)!
+            check(rect(value, missing, missing) == nil, "Invalid geometry cannot authorize grouping")
+            check(rect(value, point, extent) == CGRect(origin: position, size: size),
+                  "Use valid position and size after a bad frame")
+        }
+
+        check(ClassicMenu.accepts(role: kAXMenuBarItemRole, subrole: "AXMenuExtra"), "Standard extra")
+        for var error in [AXError.attributeUnsupported, .noValue, .cannotComplete, .invalidUIElement] {
+            let optional = AXValueCreate(.axError, &error)!
+            let expected = error == .attributeUnsupported || error == .noValue
+            check(ClassicMenu.optionalField(optional, as: String.self) == expected,
+                  "Differentiate unsupported metadata from a failed identity read")
+            check((ClassicMenu.children(optional)?.isEmpty == true) == (error == .noValue),
+                  "An explicitly empty extras bar differs from an interrupted read")
+        }
+        check(ClassicMenu.children(NSArray())?.isEmpty == true, "An empty extras bar is complete")
+        check(ClassicMenu.children(Array(repeating: point, count: 65) as NSArray) == nil,
+              "Bound work for an oversized extras bar")
+        check(ClassicMenu.optionalField(NSNull(), as: Bool.self), "Optional fields can be null")
+        check(ClassicMenu.optionalField(NSNumber(value: true), as: Bool.self), "Real AX boolean values")
+        check(!ClassicMenu.optionalField(point, as: String.self), "Wrong field type cannot authorize a match")
+        check(ClassicMenu.accepts(role: kAXMenuBarItemRole, subrole: nil), "Missing optional subrole")
+        check(ClassicMenu.accepts(role: kAXButtonRole, subrole: nil), "Native button in the extras bar")
+        check(!ClassicMenu.accepts(role: kAXMenuBarItemRole, subrole: "AXCloseButton"), "Unrelated subrole")
+        for role in [kAXWindowRole, kAXMenuItemRole, kAXMenuBarRole, kAXGroupRole, kAXApplicationRole] {
+            check(!ClassicMenu.accepts(role: role, subrole: "AXMenuExtra"), "A different role cannot be a button")
+        }
+        func usable(_ id: String, hidden: Bool? = nil, enabled: Bool? = nil) -> Bool {
+            ClassicMenu.usable(id: id, role: kAXMenuBarItemRole, subrole: "AXMenuExtra", hidden: hidden, enabled: enabled)
+        }
+        check(usable("example.app"), "Missing optional hidden and enabled fields")
+        check(!usable("example.app", hidden: true), "A deliberately hidden item is not actionable")
+        check(!usable("example.app", enabled: false), "A disabled button cannot be grouped")
+        for id in ["", "com.apple.controlcenter", "com.apple.systemuiserver", "com.bjango.istatmenus.status",
+                   "com.surteesstudios.Bartender", "local.tuckbar.menudrawer"] {
+            check(!usable(id), "Protected owners must never be targeted")
+        }
+        var snapshot = ClassicMenuSnapshot()
+        snapshot.rootUnavailable(pid: 23, id: "com.apple.finder", error: .noValue)
+        snapshot.rootUnavailable(pid: 30, id: "example.app", error: .attributeUnsupported)
+        check(snapshot.complete && snapshot.unanswered.isEmpty, "Ordinary applications may have no extras")
+        snapshot.rootUnavailable(pid: 913, id: "example.app", error: .cannotComplete)
+        check(snapshot.unanswered == [913], "An unknown owner timeout is available for a window cross-check")
+        check(snapshot.complete, "An unresponsive app without evidence of extras is separate")
+        snapshot.block(pid: 17, frame: frame)
+        check(snapshot.complete && snapshot.completeExceptForUnplacedItems && snapshot.blocked == [frame],
+              "A known ungroupable item can still have a complete frame")
+        snapshot.unresolved.insert(17)
+        check(!snapshot.complete && !snapshot.completeExceptForUnplacedItems,
+              "An unresolved owner prevents grouping and confirmation")
+        var meters = ClassicMenuSnapshot()
+        meters.rootUnavailable(pid: 61, id: "com.bjango.istatmenus.status", error: .cannotComplete)
+        check(!meters.complete && !meters.completeExceptForUnplacedItems && meters.unresolved == [61],
+              "A timed-out native meter prevents grouping and confirmation")
+
+        // Construct a local reference for the test process. No AX read is needed.
+        let origin = ClassicMenuOrigin(application: .current, uniqueIdentifier: true)
+        func button(_ rect: CGRect) -> MenuItemRef {
+            .classicButton(AXUIElementCreateApplication(getpid()), origin: origin, id: "example.status",
+                           slot: 0, frame: rect, identifier: "primary", detail: "")
+        }
+        var folded = ClassicMenuSnapshot()
+        folded.items = [button(frame)]
+        check(folded.complete && folded.completeExceptForUnplacedItems, "Offscreen frames remain valid")
+        folded.items = [button(.zero)]
+        check(!folded.complete && folded.completeExceptForUnplacedItems && folded.unresolved.isEmpty,
+              "A verified unplaced item may confirm an existing fold but cannot start one")
+        var stopped = folded
+        stopped.interrupted = true
+        check(!stopped.complete && !stopped.completeExceptForUnplacedItems,
+              "A verified unplaced item cannot excuse an interrupted scan")
+        var unplacedBlocker = folded
+        unplacedBlocker.block(pid: 22, frame: .zero)
+        check(!unplacedBlocker.completeExceptForUnplacedItems && unplacedBlocker.unresolved == [22],
+              "A zero rectangle cannot stand in for an unplaced protected item")
+        folded.block(pid: getpid(), frame: nil)
+        check(!folded.complete && !folded.completeExceptForUnplacedItems && folded.unresolved == [getpid()],
+              "A missing blocker frame fails closed even beside an unplaced sibling from the same PID")
+
+        let original = ClassicFixture(handle: 1)
+        let fresh = ClassicFixture(handle: 2)
+        let other = ClassicFixture(handle: 3, identifier: "secondary")
+        func match(_ entries: [ClassicFixture], allowReplacement: Bool = true) -> ClassicFixture? {
+            ClassicMenu.match(original, in: entries, canReplace: allowReplacement)
+        }
+        check(match([other, original], allowReplacement: false) == original, "Preserve a reordered handle")
+        check(match([fresh, original]) == original, "An exact handle distinguishes duplicate identifiers")
+        check(match([original, original]) == nil, "Repeated handles are not unique")
+        check(match([fresh, other]) == fresh, "Replace only by a unique stable identifier")
+        check(match([fresh], allowReplacement: false) == nil, "An incomplete owner cannot authorize replacement")
+        check(match([fresh, ClassicFixture(handle: 4)]) == nil, "Ambiguous identifier")
+        check(match([ClassicFixture(handle: 2, pid: 35)]) == nil, "Never switch to a restarted process")
+        check(match([ClassicFixture(handle: 1, bundleID: "example.other")]) == nil, "Recycled PID")
+        check(match([ClassicFixture(handle: 1, identifier: "changed"), fresh]) == nil,
+              "An altered handle cannot redirect a request to its sibling")
+        let unnamed = ClassicFixture(handle: 1, identifier: "")
+        check(ClassicMenu.match(unnamed, in: [unnamed], canReplace: false) == unnamed,
+              "An unlabelled button is still usable by exact identity")
+        check(ClassicMenu.match(unnamed, in: [ClassicFixture(handle: 2, identifier: "")], canReplace: true) == nil,
+              "Never retarget an unnamed control by ordinal or coordinates")
+
+        let press = kAXPressAction, show = kAXShowMenuAction
+        check(ClassicMenu.action(secondary: false, names: [show, press]) == press, "Primary press")
+        check(ClassicMenu.action(secondary: false, names: [show]) == show, "Show-only extra, one action")
+        check(ClassicMenu.action(secondary: true, names: [press, show]) == show, "Secondary menu")
+        check(ClassicMenu.action(secondary: true, names: [press]) == nil, "No silent left-click fallback")
+        check(ClassicMenu.action(secondary: false, names: []) == nil, "Do not click a noninteractive extra")
+        check(ClassicMenu.action(secondary: false, names: nil) == press, "Absent action list permits one attempt")
+        print("Classic menu passed \(checks) checks.")
+    }
+}

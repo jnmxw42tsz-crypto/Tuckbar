@@ -1,0 +1,72 @@
+import AppKit
+import ApplicationServices
+
+struct BarSnapshot {
+    var inventory: BarInventory<MenuItemRef>
+    var system: [MenuItemRef]
+    var clocks: [CGRect]
+    var buttons: [CGRect]
+}
+
+/// Discovery is serialized. Direct button actions don't read or mutate
+/// discovery state and should never wait behind a scan of unrelated apps.
+enum MenuAccess {
+    private static let queue = DispatchQueue(label: "local.tuckbar.menu-access", qos: .userInitiated)
+    private static let clicks = DispatchQueue(label: "local.tuckbar.direct", qos: .userInteractive)
+    static let pressTimeout: TimeInterval = 2
+
+    static func pressDirectly(_ item: MenuItemRef, secondary: Bool, ticket: Progress, uniqueID: Bool,
+                              completion: @escaping @MainActor (Bool) -> Void) {
+        // The main queue's watchdog may itself be delayed. Never send a
+        // queued action after its original deadline, even in that case.
+        let deadline = DispatchTime.now() + pressTimeout
+        let current = { !ticket.isCancelled && DispatchTime.now() < deadline }
+        let finish: (Bool) -> Void = { handled in
+            DispatchQueue.main.async {
+                if !ticket.isCancelled { completion(handled) }
+            }
+        }
+        clicks.async {
+            guard current() else { finish(false); return }
+            let first = MenuItems.press(item, secondary: secondary, uniqueID: uniqueID, shouldProceed: current)
+            guard item.classic == nil, first.canRefresh(item, uniqueID: uniqueID), current() else {
+                finish(first == .handled)
+                return
+            }
+            // Only discovery touches the shared host snapshot. The filter
+            // stays in place, and a replacement never gets a second retry.
+            queue.async {
+                guard current(), let replacement = MenuItems.replacement(for: item, shouldProceed: current),
+                      current() else { finish(false); return }
+                clicks.async {
+                    guard current() else { finish(false); return }
+                    let result = MenuItems.press(replacement, secondary: secondary, verifyIdentity: true,
+                                                 shouldProceed: current)
+                    finish(result == .handled)
+                }
+            }
+        }
+    }
+
+    static func read<T>(_ operation: @escaping () -> T, then completion: @escaping @MainActor (T) -> Void) {
+        queue.async {
+            let value = operation()
+            DispatchQueue.main.async { completion(value) }
+        }
+    }
+
+    static func snapshot() -> BarSnapshot {
+        MenuItems.withSnapshot {
+            let inventory = inventory()
+            let controls = MenuItems.systemExtras()
+            return BarSnapshot(inventory: inventory, system: controls,
+                               clocks: MenuItems.clockFrames(), buttons: MenuItems.ownButtonFrames())
+        }
+    }
+
+    static func inventory() -> BarInventory<MenuItemRef> {
+        MenuItems.withSnapshot {
+            BarInventory(items: MenuItems.scan(), slots: MenuItems.slotCounts(), live: MenuItems.hasLiveBar())
+        }
+    }
+}

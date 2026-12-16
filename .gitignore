@@ -1,0 +1,28 @@
+# Local builds and archives
+/build/
+/.build/
+/DerivedData/
+*.app/
+*.dSYM/
+*.o
+*.zip
+*.dmg
+*.pkg
+
+# macOS and local editor state
+.DS_Store
+._*
+xcuserdata/
+*.xcuserstate
+.idea/
+.vscode/
+
+# Local signing material and configuration
+*.p12
+*.p8
+*.mobileprovision
+*.provisionprofile
+*.key
+*.pem
+.env
+.env.*

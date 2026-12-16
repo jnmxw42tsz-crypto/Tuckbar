@@ -1,0 +1,319 @@
+import AppKit
+
+// Compile together with Drawer.swift as one source to exercise its private
+// content builder without showing the panel or installing event monitors.
+struct MenuItemRef { let bundleID: String }
+struct DrawerEntry {
+    let item: MenuItemRef
+    let icon: NSImage
+    let title: String
+    let ordinal: Int?
+}
+func L(_ english: String, _ chinese: String) -> String { english }
+
+@main
+enum DrawerBadgeTests {
+    @MainActor static func main() {
+        _ = NSApplication.shared
+        let drawer = Drawer()
+        drawer.checkBadges()
+        drawer.checkStatusSequence()
+    }
+}
+
+private extension Drawer {
+    func checkStatusSequence() {
+        let chat = "com.openai.codex", weChat = BadgeState.weChat
+        let entries = [chat, chat, weChat, weChat].enumerated().map { index, id in
+            DrawerEntry(item: MenuItemRef(bundleID: id), icon: NSImage(size: NSSize(width: 18, height: 18)),
+                        title: "Button \(index)", ordinal: index % 2 + 1)
+        }
+        var state = LaunchBadgeState<Int>()
+        var delivered = [Int: NSImage]()
+        var history = [Int: EmbeddedBadgeHistory]()
+        var steps = 0
+
+        func glyph(_ color: CGColor? = nil, digit: Int? = nil) -> Data {
+            let context = CGContext(data: nil, width: 36, height: 36, bitsPerComponent: 8, bytesPerRow: 144,
+                                    space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+            context.setShouldAntialias(false)
+            context.setFillColor(gray: 0.5, alpha: 1)
+            context.fill(CGRect(x: 8, y: 8, width: 14, height: 20))
+            if let color {
+                context.setFillColor(color)
+                // Fixed scanlines avoid platform-dependent ellipse rounding at 8 px.
+                for (row, width) in [4, 6, 8, 8, 8, 8, 6, 4].enumerated() {
+                    context.fill(CGRect(x: 30 - width / 2, y: 24 + row, width: width, height: 1))
+                }
+            }
+            if let digit {
+                context.setFillColor(CGColor(red: 1, green: 0, blue: 0, alpha: 1))
+                context.fill(CGRect(x: 22, y: 20, width: 10, height: 14))
+                context.setFillColor(gray: 1, alpha: 1)
+                let rows = digit == 2 ? [7, 1, 7, 4, 7] : [7, 1, 7, 1, 7]
+                for (row, bits) in rows.enumerated() {
+                    for x in 0..<3 where bits & (4 >> x) != 0 {
+                        context.fill(CGRect(x: 24 + x * 2, y: 30 - row * 2, width: 2, height: 2))
+                    }
+                }
+            }
+            return NSBitmapImageRep(cgImage: context.makeImage()!).representation(using: .png, properties: [:])!
+        }
+        @MainActor func build(pinned: Bool = false) {
+            close()
+            delivered.removeAll()
+            history.removeAll()
+            state.watch(pinned ? [:] : [weChat: 17], weChatLaunch: pinned ? nil : 1)
+            panel.contentView = makeContent(Array(entries.prefix(pinned ? 2 : 4)), widthLimit: 500,
+                                            open: { _, _ in preconditionFailure() }, options: { _ in preconditionFailure() })
+        }
+        @MainActor func publish(_ data: Data?, at index: Int, labels: [String] = []) {
+            let frame = ArtworkFrame(owner: entries[index].item.bundleID, data: data, imageLabels: labels)
+            let picture = history[index, default: EmbeddedBadgeHistory()].verified(frame)?.presentation()
+            delivered[index] = picture?.image
+            updateArtwork(picture, at: index)
+        }
+        @MainActor func verify(_ step: String, live: Set<Int> = [], status: [Int: String] = [:],
+                               count: String? = nil, embedded: Bool = false) {
+            updateBadges(state.values)
+            let badges = buttons.flatMap { $0.subviews.compactMap { $0 as? UnreadBadge } }
+            precondition(!isVisible && globalMonitor == nil && localMonitor == nil, step)
+            let expected = state.owners[weChat] == nil ? [chat, chat] : [chat, chat, weChat, weChat]
+            precondition(owners == expected && buttons.count == expected.count + 1, step)
+            precondition(BadgeTotal.display(state.values) == count && counts == state.values, step)
+            precondition(badges.map(\.value) == (embedded ? [] : count.map { [$0] } ?? []), step)
+            precondition(badges.isEmpty || badges[0].superview === buttons[2], step)
+            precondition(buttons.allSatisfy { !$0.subviews.contains { $0 is StatusDot } }, step)
+            for index in owners.indices {
+                let button = buttons[index]
+                let image = live.contains(index) ? delivered[index] : entries[index].icon
+                let view = button.subviews.compactMap { $0 as? NSImageView }.first
+                precondition(image != nil && button.image === image && view?.image === image, step)
+                let label = entries[index].title + (status[index].map { " · " + $0 } ?? "")
+                precondition(button.accessibilityLabel() == label && button.toolTip == label,
+                             "\(step) expected the accessible label \(label)")
+            }
+            steps += 1
+        }
+
+        let clear = glyph(), blue = glyph(CGColor(red: 0, green: 0.4, blue: 1, alpha: 1))
+        let red = glyph(CGColor(red: 1, green: 0.15, blue: 0.15, alpha: 1))
+        build()
+        publish(clear, at: 0)
+        verify("ChatGPT clear", live: [0])
+        publish(blue, at: 0)
+        publish(blue, at: 1)
+        verify("Duplicate blue frames", live: [0], status: [0: "Blue status dot"])
+        publish(nil, at: 1)
+        publish(clear, at: 0)
+        verify("ChatGPT cleared", live: [0])
+        publish(nil, at: 0)
+        publish(clear, at: 2)
+        verify("WeChat clear", live: [2])
+        publish(red, at: 2, labels: ["badge 3"])
+        publish(red, at: 3)
+        verify("Disk contradicts count label", live: [2], status: [2: "Red status dot"])
+        state.receiveDock([weChat: "3", chat: "8"], from: state.owners)
+        verify("Disk cannot swallow the confirmed number", status: [2: "3 unread messages"], count: "3")
+        state.receiveDock([:], from: state.owners)
+        verify("No stale disk after Dock clear")
+        publish(red, at: 3)
+        verify("Fresh red frame on second button", live: [3], status: [3: "Red status dot"])
+        let two = glyph(digit: 2), three = glyph(digit: 3)
+        state.receiveDock([weChat: "2"], from: state.owners)
+        publish(two, at: 2, labels: ["badge 2"])
+        verify("One embedded number", live: [2], status: [2: "2 unread messages"], count: "2", embedded: true)
+        state.receiveDock([weChat: "3"], from: state.owners)
+        for _ in 0..<2 {
+            publish(two, at: 2, labels: ["badge 3"])
+            verify("Metadata changed before pixels", status: [2: "3 unread messages"], count: "3")
+        }
+        publish(three, at: 2, labels: ["badge 3"])
+        verify("Pixels caught up", live: [2], status: [2: "3 unread messages"], count: "3", embedded: true)
+        state.receiveDock([:], from: state.owners)
+        verify("Dock cleared an embedded number")
+        publish(nil, at: 2)
+        publish(three, at: 2)
+        verify("A stale unlabeled stamp stays hidden")
+        publish(clear, at: 2)
+        verify("A fresh unmarked glyph returns", live: [2])
+        build(pinned: true)
+        state.receiveMenu("3", from: 17)
+        verify("Pin removes WeChat")
+        build()
+        state.receiveMenu("3", from: 17)
+        verify("Unpin cannot revive the old menu count")
+        publish(clear, at: 2)
+        verify("Reopened with current frame", live: [2])
+        publish(nil, at: 2)
+        verify("Missing frame returns to static icon")
+        close()
+        print("Drawer status sequence passed \(steps) transitions.")
+    }
+}
+
+private extension Drawer {
+    func checkBadges() {
+        let weChat = "com.tencent.xinWeChat", codex = "com.openai.codex", chat = "com.openai.chat"
+        let entries = [codex, weChat, chat, weChat].enumerated().map { index, id in
+            DrawerEntry(item: MenuItemRef(bundleID: id), icon: NSImage(size: NSSize(width: 18, height: 18)),
+                        title: "Item \(index)", ordinal: id == weChat ? (index == 1 ? 1 : 2) : nil)
+        }
+        panel.contentView = makeContent(entries, widthLimit: 500, open: { _, _ in preconditionFailure() },
+                                        options: { _ in preconditionFailure() })
+        precondition(!isVisible && globalMonitor == nil && localMonitor == nil)
+        let original = buttons
+        let titles = buttons.map { $0.toolTip }
+        let frames = buttons.map(\.frame)
+        var checks = 0
+
+        @MainActor func update(_ value: String?, expecting expected: String? = nil) {
+            var input = [codex: "12", chat: "99+"]
+            input[weChat] = value
+            updateBadges(input)
+            let badges = buttons.flatMap { $0.subviews.compactMap { $0 as? UnreadBadge } }
+            precondition(buttons.elementsEqual(original, by: { $0 === $1 }) && buttons.map(\.frame) == frames)
+            if let expected {
+                precondition(badges.count == 1 && badges[0].superview === original[1] && badges[0].value == expected,
+                             "Only the first WeChat button should show \(expected)")
+            } else {
+                precondition(badges.isEmpty, "Unexpected badge for \(String(describing: value))")
+                precondition(buttons.map { $0.toolTip } == titles && buttons.map { $0.accessibilityLabel() } == titles)
+            }
+            checks += 1
+        }
+
+        for count in ["1", "4+", "27", "27", "99+"] { update(count, expecting: count) }
+        update("100", expecting: "99+")
+        for invalid in ["•", "●", "", "0", "0+", "-1", "1.5", "new", "4++", nil] {
+            update("6", expecting: "6")
+            update(invalid)
+        }
+        // An embedded frame suppresses a duplicate badge. A standalone dot
+        // has an accessible color description and contributes no unread count.
+        var liveChecks = 0
+        @MainActor func check(_ condition: Bool, _ reason: String) {
+            precondition(condition, reason)
+            liveChecks += 1
+        }
+        @MainActor func dots() -> [StatusDot] {
+            buttons.flatMap { $0.subviews.compactMap { $0 as? StatusDot } }
+        }
+        @MainActor func badges() -> [UnreadBadge] {
+            buttons.flatMap { $0.subviews.compactMap { $0 as? UnreadBadge } }
+        }
+        let picture = NSImage(size: NSSize(width: 24, height: 24))
+        let template = NSImage(size: NSSize(width: 18, height: 18))
+        template.isTemplate = true
+        let marked = StatusArtwork(image: picture, mark: .redDot)
+        let separate = StatusArtwork(image: nil, mark: .redDot)
+        updateArtwork(.init(image: nil, mark: .blueDot), at: 0)
+        check(dots().count == 1 && dots()[0].color == .systemBlue, "Draw only a blue dot for ChatGPT")
+        check(buttons[0].accessibilityLabel() == "Item 0 · Blue status dot", "Announce color without a count")
+        updateBadges([codex: "9", chat: "54"])
+        check(dots().count == 1 && badges().isEmpty && counts.isEmpty, "Ignore ChatGPT numbers")
+        updateArtwork(.init(image: picture, mark: .blueDot), at: 0)
+        check(dots().isEmpty && buttons[0].image === picture, "Preserve blue pixels once")
+        updateArtwork(.init(image: template, mark: .blueDot), at: 0)
+        check(dots().count == 1 && buttons[0].image === template, "Keep an explicitly marked live template")
+        updateArtwork(nil, at: 0)
+        check(dots().isEmpty && buttons[0].image === entries[0].icon &&
+              buttons[0].accessibilityLabel() == titles[0], "Loss of source clears mark and returns the static glyph")
+        updateArtwork(separate, at: 3)
+        check(dots().count == 1 && dots()[0].superview === buttons[3], "Use the exact button reporting red")
+        updateArtwork(separate, at: 1)
+        check(dots().count == 1 && dots()[0].superview === buttons[1], "Only one dot per app")
+        check(buttons[1].accessibilityLabel() == "Item 1 · Red status dot" &&
+              buttons[3].accessibilityLabel() == titles[3], "Only one accessible red status")
+        updateArtwork(marked, at: 1)
+        check(dots().isEmpty && buttons[1].image === picture && counts.isEmpty, "Keep the actual red pixels")
+        var cleared: [String] = []
+        didClearCount = { cleared.append($0) }
+        updateBadges([weChat: "3"])
+        check(dots().isEmpty && badges().count == 1 && badges()[0].value == "3", "Count supersedes active dot")
+        check(buttons[1].image === entries[1].icon && buttons[3].image === entries[3].icon,
+              "Hide old drawing while showing one exact count")
+        updateArtwork(.init(image: picture, mark: .embeddedCount("2")), at: 1)
+        check(badges().count == 1 && badges()[0].value == "3" && buttons[1].image === entries[1].icon,
+              "Known stale embedded count cannot override current count")
+        updateArtwork(.init(image: nil, mark: .embeddedCount("3")), at: 1)
+        check(badges().count == 1 && badges()[0].value == "3" && buttons[1].image === entries[1].icon,
+              "A count label with no image cannot hide a confirmed number")
+        updateArtwork(.init(image: picture, mark: .embeddedCount("3")), at: 1)
+        check(badges().isEmpty && buttons[1].image === picture && buttons[1].toolTip == "Item 1 · 3 unread messages",
+              "No duplicate overlay when app drawing already carries the right count")
+        check(counts[weChat] == "3" && BadgeTotal.display(counts) == "3", "Embedded count does not change totals")
+        updateBadges([weChat: "123"])
+        check(badges().count == 1 && badges()[0].value == "99+", "Preserve the numeric cap")
+        updateArtwork(.init(image: picture, mark: .embeddedCount("99+")), at: 1)
+        check(badges().isEmpty && buttons[1].image === picture, "Accept matching app-drawn cap")
+        updateBadges([:])
+        check(cleared == [weChat] && buttons[1].image === entries[1].icon && dots().isEmpty && badges().isEmpty,
+              "Discard cached pictures when numbers clear, request a new frame")
+        updateArtwork(.init(image: picture, mark: .embeddedCount("99+")), at: 1)
+        check(buttons[1].image === entries[1].icon, "An old embedded positive cannot revive a cleared count")
+        updateArtwork(marked, at: 1)
+        check(buttons[1].image === picture && buttons[1].accessibilityLabel() == "Item 1 · Red status dot",
+              "A fresh red-only reading works after a clear")
+        updateBadges([weChat: "3"])
+        updateBadges([:])
+        updateArtwork(marked, at: 1)
+        check(cleared == [weChat, weChat] && buttons[1].image === picture, "Refresh an identical frame after clearing")
+        updateArtwork(nil, at: 1)
+        updateArtwork(marked, at: buttons.count - 1)
+        updateArtwork(marked, at: -1)
+        check(buttons.map { $0.toolTip } == titles && artwork.isEmpty, "Ignore unknown slots and options")
+        check(buttons.elementsEqual(original, by: { $0 === $1 }) && buttons.map(\.frame) == frames,
+              "The row stays in place across all artwork and numeric updates")
+        close()
+        didClearCount = nil
+        let tall = entries + (0..<14).map {
+            DrawerEntry(item: MenuItemRef(bundleID: "example.\($0)"), icon: picture,
+                        title: "Test \($0)", ordinal: nil)
+        }
+        var opened: [(String, Bool)] = []
+        panel.contentView = makeContent(tall, widthLimit: 220, open: { opened.append(($0.bundleID, $1)) },
+                                        options: { _ in preconditionFailure() })
+        panel.contentView?.layoutSubtreeIfNeeded()
+        updateBadges(["example.8": "9"])
+        check(badges().isEmpty && counts.isEmpty, "An unrelated app can never gain a synthetic number")
+        highlight(12)
+        let focusButton = buttons[12]
+        let scroll = focusButton.enclosingScrollView!
+        let before = scroll.documentVisibleRect
+        check(before.minX > 0 && highlighted == 12 && focusButton.keyboardSelection, "Focused button scrolled into view")
+        let receiver = panel.firstResponder
+        let originalTarget = focusButton.target
+        let action = focusButton.action
+        for _ in 0..<16 {
+            updateArtwork(marked, at: 1)
+            updateArtwork(.init(image: template, mark: nil), at: 12)
+            updateBadges([weChat: "3"])
+            updateBadges([:])
+            updateArtwork(nil, at: 12)
+        }
+        check(scroll.documentVisibleRect == before && buttons[12] === focusButton &&
+              highlighted == 12 && focusButton.keyboardSelection && panel.firstResponder === receiver,
+              "Status redraws retain scroll offset and keyboard focus")
+        check(focusButton.target === originalTarget && focusButton.action == action, "Retain original target")
+        focusButton.performClick(nil)
+        check(opened.count == 1 && opened[0].0 == "example.8" && !opened[0].1, "Dispatch only the original action")
+        if let screen = NSScreen.screens.first {
+            let frame = NSRect(x: 100, y: 100, width: 25, height: 26)
+            anchor = BarAnchor(frame: frame, screen: screen)
+            outsideClick(at: NSPoint(x: 103, y: 103))
+            check(anchor != nil, "The tray's own click is handled by its action")
+            statusImageWidthChanged(by: 15)
+            outsideClick(at: NSPoint(x: 90, y: 103))
+            check(anchor != nil, "Resizing the tray exclusion area preserves the open drawer")
+            outsideClick(at: NSPoint(x: 50, y: 103))
+            check(anchor == nil && buttons.isEmpty, "Outside click dismisses the normal row")
+        }
+        print("Drawer artwork passed \(liveChecks) checks.")
+        close()
+        updateBadges([weChat: "5"])
+        precondition(buttons.isEmpty && badgeTargets.isEmpty && !isVisible)
+        print("Drawer badges passed \(checks) updates.")
+    }
+}
