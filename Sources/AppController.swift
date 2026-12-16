@@ -146,6 +146,12 @@ final class AppController: NSObject, NSApplicationDelegate {
                 self.catalog = catalog
                 self.classicRow = row
                 ItemPresentation.prime(catalog)
+                guard self.classic?.isDrawerSafe == true else {
+                    // A preliminary scan cannot drive badges or open the
+                    // drawer. Either would change or freeze slot geometry.
+                    self.phase = .starting
+                    return
+                }
                 self.phase = .ready
                 self.watchHiddenItems()
                 self.openPendingDrawer()
@@ -154,6 +160,7 @@ final class AppController: NSObject, NSApplicationDelegate {
         drawer.didClose = { [weak self, weak button] in
             button?.highlight(false)
             self?.artwork.close()
+            self?.classic?.drawerClosed()
             if self?.refreshNeeded == true { self?.scheduleRefresh() }
             if self?.siblingCheckDue == true { self?.checkHiddenSiblings() }
         }
@@ -225,13 +232,20 @@ final class AppController: NSObject, NSApplicationDelegate {
         setup.dismiss()
         recentOwners = currentOwners()
         if let classic {
-            transition(to: .starting)
-            classic.start(pins: pins)
+            startClassic(classic)
             return
         }
         probes = PendingMenuProbes()
         barChanges.start()
         readBar()
+    }
+
+    private func startClassic(_ classic: ClassicBar) {
+        transition(to: .starting)
+        classicRow.removeAll()
+        badges.stop()
+        artwork.stop()
+        classic.start(pins: pins)
     }
 
     private func readBar(attempt: Int = 0, confirming: [pid_t: Int] = [:]) {
@@ -297,12 +311,51 @@ final class AppController: NSObject, NSApplicationDelegate {
                      "按住 ⌘，将竖线拖到要收起的图标右侧。让 Tuckbar、保留的应用和实时读数都在竖线右侧，然后选择“恢复隐藏”。")
         }
         if phase == .paused { return nil }
-        if classic.foldedCount > 0 {
-            return L("This Mac groups a continuous section of the menu bar. Icons to the right of that section stay visible.",
-                     "这台 Mac 可以收起一段相邻的图标。右侧的图标会留在菜单栏。")
+        switch classic.placement {
+        case .verified:
+            return L("Hidden by Tuckbar · \(classic.foldedCount). Icons to the right of the divider stay in the menu bar.",
+                     "Tuckbar 已收起 \(classic.foldedCount) 个图标。分隔线右侧的图标留在顶栏。")
+        case .overflow:
+            return L("These buttons were already outside the visible menu bar. No divider was needed.",
+                     "这些按钮原本就超出了顶栏的显示范围，无需分隔线即可在第二排使用。")
+        case .checking:
+            return L("Tuckbar is checking which icons can move together.", "正在确认哪些图标可以一起收起。")
+        case .empty, .mirror: return nil
+        case .incomplete, .unavailable:
+            return L("macOS hasn’t reported a complete layout. Tuckbar will check again automatically.",
+                     "系统尚未提供完整的菜单栏布局，Tuckbar 会自动重试。")
+        case .misplaced, .blocked, .unverified:
+            return L("Tuckbar couldn’t confirm a safe section to hide. Right-click Tuckbar and choose Place Divider Automatically to retry, or Adjust Divider to set the boundary.",
+                     "暂时无法确认可收起的范围。右击 Tuckbar，选择“自动放置分隔线”重试，也可以选择“调整分隔线”指定范围。")
         }
-        return L("The original icons are still visible. To set the boundary yourself, right-click Tuckbar and choose Adjust Divider.",
-                 "原图标仍在顶栏。若需指定收起范围，请右击 Tuckbar，选择“调整分隔线”。")
+    }
+
+    private func placementLabel(_ classic: ClassicBar) -> String {
+        if phase == .paused { return L("Grouping paused", "已暂停收起图标") }
+        switch classic.placement {
+        case .checking: return L("Checking the menu bar…", "正在检查菜单栏…")
+        case .empty: return L("No eligible icons", "暂无可收起的图标")
+        case .overflow: return L("Already outside the bar · \(classic.parkedCount)", "顶栏已溢出 \(classic.parkedCount) 个图标")
+        case .incomplete: return L("Waiting for app buttons", "正在等待应用返回按钮")
+        case .unavailable: return L("Menu bar layout unavailable", "暂时无法读取顶栏布局")
+        case .blocked: return L("No safe section to hide", "暂无可安全收起的连续图标")
+        case .misplaced: return L("Divider position not confirmed", "未能确认分隔线位置")
+        case .unverified: return L("Hiding not confirmed · Icons restored", "未能确认收起效果，已恢复顶栏")
+        case .verified:
+            return L("Hidden · \(classic.foldedCount)   Overflow · \(classic.parkedCount)",
+                     "已收起 \(classic.foldedCount) 个 · 另有 \(classic.parkedCount) 个溢出")
+        case .mirror: return L("Second row · Originals visible", "第二排 · 原图标仍在顶栏")
+        }
+    }
+
+    @objc private func copyPlacementStatus() {
+        guard let classic, mode == .classic else { return }
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
+        let os = ProcessInfo.processInfo.operatingSystemVersion
+        let summary = phase == .paused ? "placement=paused" : classic.diagnostic
+        let line = "Tuckbar \(version) macOS=\(os.majorVersion).\(os.minorVersion).\(os.patchVersion) \(summary)"
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(line, forType: .string)
     }
 
     private func cancelSetup() {
@@ -347,7 +400,9 @@ final class AppController: NSObject, NSApplicationDelegate {
         badges.watch(items)
         artwork.watch(items)
         guard badges.values.isEmpty else { return }
-        if !items.isEmpty {
+        if mode == .classic, items.isEmpty, let classic, classic.placement != .empty {
+            status.button?.toolTip = "Tuckbar · " + placementLabel(classic)
+        } else if !items.isEmpty {
             status.button?.toolTip = L("Tuckbar · Click for hidden items", "Tuckbar · 点击展开隐藏的项目")
         } else if pins.identifiers.isEmpty {
             status.button?.toolTip = L("Tuckbar · Click for overview", "Tuckbar · 点击查看概览")
@@ -455,7 +510,7 @@ final class AppController: NSObject, NSApplicationDelegate {
             start()
             return
         }
-        if phase == .starting || phase == .filtering {
+        if phase == .starting || phase == .filtering || classic?.isDrawerSafe == false {
             openAfterDiscovery.toggle()
             return
         }
@@ -465,7 +520,7 @@ final class AppController: NSObject, NSApplicationDelegate {
     /// Never start a click while the host is still committing a new filter.
     /// This runs in both the initial grouping and the incremental scan path.
     private func openPendingDrawer() {
-        guard openAfterDiscovery, phase == .ready else { return }
+        guard openAfterDiscovery, phase == .ready, classic?.isDrawerSafe != false else { return }
         openAfterDiscovery = false
         showDrawer()
     }
@@ -475,7 +530,8 @@ final class AppController: NSObject, NSApplicationDelegate {
         hint = nil
         let entries = chosenItems
         guard !entries.isEmpty else {
-            if pins.identifiers.isEmpty { showOverview() } else { showOptions() }
+            if pins.identifiers.isEmpty || (mode == .classic && !catalog.isEmpty) { showOverview() }
+            else { showOptions() }
             return
         }
         guard let anchor = BarAnchor.current(button: status.button, hostFrames: buttons) else { return }
@@ -541,6 +597,13 @@ final class AppController: NSObject, NSApplicationDelegate {
             // a usable AX button. Recheck with the original slots visible.
             let addedOwner = !owners.isSubset(of: recentOwners)
             recentOwners = owners
+            if addedOwner && mode == .classic && (phase == .ready || phase == .starting || phase == .opening) {
+                drawer.close()
+                classicRow.removeAll()
+                badges.stop()
+                artwork.stop()
+                if phase == .ready { phase = .starting }
+            }
             classic.refresh(protectNewOwner: addedOwner)
             return
         }
@@ -869,8 +932,7 @@ final class AppController: NSObject, NSApplicationDelegate {
         if let classic {
             guard phase == .ready || phase == .starting || phase == .opening else { return }
             drawer.close()
-            transition(to: .starting)
-            classic.start(pins: pins)
+            startClassic(classic)
             return
         }
         missingPins.removeAll()
@@ -1010,7 +1072,6 @@ final class AppController: NSObject, NSApplicationDelegate {
             defaults.set(pins.saved, forKey: MenuBarPins.key)
             if phase == .ready || phase == .opening || phase == .starting {
                 drawer.close()
-                watchHiddenItems()
                 start()
             }
             return
@@ -1106,15 +1167,7 @@ final class AppController: NSObject, NSApplicationDelegate {
         }
         _ = add(L("About Tuckbar", "关于 Tuckbar"), #selector(showOverview))
         if let classic {
-            let label: String
-            if mode == .mirror || (phase == .ready && classic.foldedCount == 0) {
-                label = L("Second row · Originals visible", "第二排 · 原图标仍在顶栏")
-            } else if phase == .paused {
-                label = L("Grouping paused", "已暂停收起图标")
-            } else {
-                label = L("Compatibility mode", "兼容模式")
-            }
-            menu.addItem(withTitle: label, action: nil, keyEquivalent: "")
+            menu.addItem(withTitle: placementLabel(classic), action: nil, keyEquivalent: "")
         }
         if !NSRunningApplication.runningApplications(withBundleIdentifier: "com.surteesstudios.Bartender").isEmpty {
             _ = add(L("Bartender Is Running…", "Bartender 正在运行…"), #selector(showOverview))
@@ -1130,6 +1183,9 @@ final class AppController: NSObject, NSApplicationDelegate {
         if mode == .classic && AXIsProcessTrusted() {
             _ = add(L("Adjust Divider…", "调整分隔线…"), #selector(adjustDivider))
             _ = add(L("Place Divider Automatically", "自动放置分隔线"), #selector(automaticDivider))
+            let copy = add(L("Copy Hiding Status", "复制收起状态"), #selector(copyPlacementStatus))
+            copy.toolTip = L("Copies only the Tuckbar and macOS versions, placement result and icon totals.",
+                             "只复制 Tuckbar 和系统版本、收起结果及图标数量，不含应用名称或未读数。")
         }
         menu.addItem(.separator())
         _ = add(phase == .paused ? L("Resume Hiding", "恢复隐藏") : L("Show All Items", "显示所有项目"),

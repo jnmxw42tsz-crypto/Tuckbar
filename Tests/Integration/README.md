@@ -14,6 +14,12 @@ bash Tests/Integration/run.sh --run "$classic" Classic
 
 The runner checks its own existing Accessibility access without prompting. A missing grant prints `SKIP` and exits with status 2 before starting the helper. Once authorized, the runner launches a single helper that may briefly show a test icon. It checks the child's bundle, executable, PID and menu item identifier, requests one primary action through Tuckbar's normal click path and counts the child's replies through shutdown. The helper removes the icon before exiting. The runner never applies a visibility filter.
 
+To check the live icon reader in the same isolated process, run the following command. It uses a temporary button that changes from clear to blue, red and back to clear. The test checks the image bytes supplied by the button, rejects ambiguous images and verifies recovery before the single click. This requires no screen recording and does not interact with messaging apps.
+
+```sh
+TUCKBAR_CLASSIC_ARTWORK=1 bash Tests/Integration/run.sh --run "$classic" Classic
+```
+
 On macOS 27 or later, the system may withhold the helper's extras bar. In that case the runner reports `SKIP` without sending a click. A passing result reports separately whether macOS supplied a frame. The action check alone cannot verify divider placement or physical Intel hardware.
 
 ## Build hosted checks without launching

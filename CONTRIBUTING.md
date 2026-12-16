@@ -8,11 +8,11 @@ Describe the shortest steps that reproduce the problem. For a menu item, divider
 - On macOS 12 through 26, `ClassicMenuItems.swift` finds original buttons through Accessibility. `ClassicBar.swift` checks the window level and bounds of status items before hiding a continuous group to the left of the divider. Keep these checks local and free of screen capture.
 - On macOS 27 or later, `Visibility.swift` and `MenuVisibility.m` use the hosted menu bar when available. If the interface is missing, mirror mode keeps the originals visible. `MenuItems.swift` and `MenuAccess.swift` handle discovery and actions.
 - `BarPolicy.swift` defines pinning and iStat exclusions. `BarInventory.swift` reconciles the buttons reported by the host and their owners.
-- `Drawer.swift` displays the row. `LiveArtwork.swift`, `StatusArtwork.swift` and `StatusGlyph.swift` handle live images and fallbacks. `DockBadges.swift`, `BadgeCenter.swift` and `BadgeTotal.swift` track unread counts.
+- `Drawer.swift` displays the row. `ArtworkReader.swift`, `LiveArtwork.swift`, `StatusArtwork.swift` and `StatusGlyph.swift` handle live images and fallbacks. `DockBadges.swift`, `BadgeCenter.swift` and `BadgeTotal.swift` track unread counts.
 
 ## Test and build
 
-**1.4 build 5** targets macOS 12.0 on Apple silicon and Intel. Use Git and recent Xcode Command Line Tools. From the project root, run the following commands.
+**1.4.1 build 6** targets macOS 12.0 on Apple silicon and Intel. Use Git and recent Xcode Command Line Tools. From the project root, run the following commands.
 
 ```sh
 bash test.sh
@@ -31,7 +31,7 @@ The optional [live suites](Tests/Integration/README.md) require separate test ap
 Quit the regular copy before opening a development build. For a [signed upgrade check](docs/RELEASING.md), use the upgraded copy in Applications throughout. Record any new Accessibility prompt.
 
 1. On macOS 12 through 26, try **Adjust Divider…**. Command-drag the divider to the right of a group of app icons, keeping the tray, system controls and meters on its right. Choose **Resume Hiding**, then test **Place Divider Automatically**.
-2. Use **Keep in Menu Bar** on an app inside the group. Confirm the tray, pinned apps, system controls and meters stay accessible. If Tuckbar cannot verify a safe group before or after hiding, it should leave or restore the originals and show supported controls in the row.
+2. Use **Keep in Menu Bar** on an app inside the group. Confirm the tray, pinned apps, system controls and meters stay accessible. If Tuckbar cannot verify a safe group before or after hiding, it should leave or restore the originals and keep only previously detected overflow in the row. Check **Copy Hiding Status** without sharing any personal details.
 3. On macOS 27 or later, record whether the hosted interface is available. In mirror mode check that originals stay visible.
 4. Open a menu and a popover once each. If either opens offscreen, use **Show All Items** and the original button. Check **Resume Hiding**, the all-pinned menu, and **Open at Login** on macOS 13 or later.
 5. With **Prefer Live Icons** on, check a real transition from clear to active and back, including after reopening the row. An unavailable image should fall back to a static icon. A dot adds zero. A supported numeric badge counts once and clears after pinning.

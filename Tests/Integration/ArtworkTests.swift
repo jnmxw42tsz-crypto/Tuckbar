@@ -423,7 +423,10 @@ private final class ArtworkRun {
     }
 
     func exercise(_ paths: [String]) async throws {
-        try checkArtwork(!center.enabled, "Live artwork should start disabled in a new profile.")
+        try checkArtwork(center.enabled, "A new profile should prefer original artwork.")
+        center.enabled = false
+        let optedOut = LiveArtworkCenter(drawer: Drawer(), defaults: defaults)
+        try checkArtwork(!optedOut.enabled, "An explicit opt-out must survive reopening.")
         // Keep our own visible host reference even on a clean system with no
         // third-party status items other than the fixtures being hidden.
         anchor = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)

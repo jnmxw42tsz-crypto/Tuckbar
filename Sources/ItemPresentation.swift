@@ -10,6 +10,7 @@ func L(_ english: String, _ chinese: String) -> String {
 struct DrawerEntry {
     let item: MenuItemRef
     let icon: NSImage
+    let isApplicationIcon: Bool
     let title: String
     let ordinal: Int?
 }
@@ -26,6 +27,7 @@ enum ItemPresentation {
         let app: NSRunningApplication
         let source: URL?
         let icon: NSImage
+        let isApplicationIcon: Bool
         let parentName: String?
     }
 
@@ -44,17 +46,23 @@ enum ItemPresentation {
             // A relaunch can reuse both the process number and bundle ID.
             if owners[item.pid]?.app.isEqual(app) == true { continue }
             owners.removeValue(forKey: item.pid)
-            let bundle = app.bundleURL ?? NSWorkspace.shared.urlForApplication(withBundleIdentifier: item.bundleID)
-            let parent = bundle.flatMap(containingApp)
+            // Never load a static mark from a different installation that
+            // happens to use the same bundle identifier as the running app.
+            let bundle = app.bundleURL
+            let artwork = bundle.map { StatusGlyph.resolve(for: item.bundleID, in: $0) }
+            let parent = artwork?.parent
             let source = (parent ?? bundle)?.standardizedFileURL
-            let glyph = bundle.flatMap { StatusGlyph.load(for: item.bundleID, in: $0) }
-            let shared = source.flatMap { url in owners.values.first { $0.source == url && !$0.icon.isTemplate }?.icon }
+            let glyph = artwork?.image
+            // A colored status mark is not an application icon. Never let a
+            // sibling helper inherit another helper's distinctive artwork.
+            let shared = source.flatMap { url in owners.values.first { $0.source == url && $0.isApplicationIcon }?.icon }
             let icon = glyph ?? shared ?? loadIcon(app, source: source, nested: parent != nil)
             let parentName = parent.map { url in
                 let name = FileManager.default.displayName(atPath: url.path)
                 return name.hasSuffix(".app") ? String(name.dropLast(4)) : name
             }
-            owners[item.pid] = Owner(app: app, source: source, icon: icon, parentName: parentName)
+            owners[item.pid] = Owner(app: app, source: source, icon: icon,
+                                     isApplicationIcon: glyph == nil && icon !== fallback, parentName: parentName)
         }
     }
 
@@ -77,13 +85,9 @@ enum ItemPresentation {
             if !item.isSystem && !item.detail.isEmpty && item.detail != name && item.detail != display.name {
                 name += " · \(item.detail)"
             }
-            return DrawerEntry(item: item, icon: display.icon, title: name, ordinal: ordinal)
+            return DrawerEntry(item: item, icon: display.icon, isApplicationIcon: display.isApplicationIcon,
+                               title: name, ordinal: ordinal)
         }
-    }
-
-    private static func containingApp(_ url: URL) -> URL? {
-        guard let marker = url.path.range(of: ".app/Contents/") else { return nil }
-        return URL(fileURLWithPath: String(url.path[..<marker.lowerBound]) + ".app", isDirectory: true)
     }
 
     private static func loadIcon(_ app: NSRunningApplication, source: URL?, nested: Bool) -> NSImage {
@@ -126,12 +130,12 @@ enum ItemPresentation {
         return Data(bytes: bytes, count: 16 * 64)
     }
 
-    private static func appInfo(for item: MenuItemRef) -> (name: String, icon: NSImage) {
+    private static func appInfo(for item: MenuItemRef) -> (name: String, icon: NSImage, isApplicationIcon: Bool) {
         if !item.isSystem {
             guard let owner = owners[item.pid], owner.app.bundleIdentifier == item.bundleID else {
-                return (item.name, fallback)
+                return (item.name, fallback, false)
             }
-            return (owner.parentName ?? item.name, owner.icon)
+            return (owner.parentName ?? item.name, owner.icon, owner.isApplicationIcon)
         }
         let id = String(item.bundleID.dropFirst("com.apple.menuextra.".count)).lowercased()
         let label = item.name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -162,6 +166,6 @@ enum ItemPresentation {
             symbol = "menubar.rectangle"
             name = raw ? L("Menu bar control", "菜单栏控制项") : label
         }
-        return (name, NSImage(systemSymbolName: symbol, accessibilityDescription: name) ?? fallback)
+        return (name, NSImage(systemSymbolName: symbol, accessibilityDescription: name) ?? fallback, false)
     }
 }

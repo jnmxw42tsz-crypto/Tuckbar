@@ -7,7 +7,7 @@
 
 *Illustration with sample icons and an example unread count.*
 
-**1.4 pre-release · Source only · MIT**
+**1.4.1 pre-release · Source only · MIT**
 
 Tuckbar groups extra menu bar icons behind a single button. Click it to open a second row, then click an icon to open the app’s own menu or popover. Live meters such as iStat Menus stay in the system bar.
 
@@ -42,9 +42,9 @@ A local build has an ad hoc signature. macOS may block a copy downloaded or tran
 
 Right-click the tray and choose **Keep in Menu Bar**. Check an app to leave its original buttons under macOS control and exclude it from the row and unread total. Tuckbar remembers the preference. To keep both chat indicators visible, choose **Keep ChatGPT and WeChat Live in Menu Bar**.
 
-**On macOS 12 through 26**, Tuckbar can hide one continuous group of icons to the left of a divider. It checks the divider position and confirms that the tray, pinned apps, system controls and meters stay accessible. If it cannot verify the layout, it leaves or restores the originals and shows supported buttons in the second row.
+**On macOS 12 through 26**, Tuckbar can hide one continuous group of icons to the left of a divider. It checks the divider position and confirms that the tray, pinned apps, system controls and meters stay accessible. A click during setup waits for these checks to finish. The row includes the buttons Tuckbar confirmed it moved and accessible overflow buttons. If placement fails, Tuckbar restores the originals and keeps previously detected overflow available. If an app supplies no button position, Tuckbar checks the app’s own list of visible buttons. An item can be absent from the row while its position remains uncertain.
 
-Tuckbar positions the divider automatically. If you need to adjust the group, follow these steps.
+Tuckbar positions the divider automatically. Right-click the tray to see how many icons it moved and how many were already outside the bar. **Place Divider Automatically** resets a manual position and retries. For a custom boundary, follow these steps.
 
 1. Right-click the tray and choose **Adjust Divider…**.
 2. Hold Command and drag the vertical line to the right of the icons to hide. Keep the tray, pinned apps, system controls and meters to its right.
@@ -66,22 +66,22 @@ Tuckbar positions the divider automatically. If you need to adjust the group, fo
 
 ## Live icons and unread counts
 
-**Prefer Live Icons** is off by default. With it enabled, Tuckbar requests each button’s current image while the row is open. If the image is missing, ambiguous or stale, it uses the app’s [static menu bar symbol](Sources/StatusGlyph.swift) or app icon. Closing the row discards live images. Small teal numbers distinguish multiple buttons from the same app.
+**Prefer Live Icons** starts on. A saved choice to turn it off is respected. With it enabled, Tuckbar [asks the app for the verified button’s current image](Sources/ArtworkReader.swift) while the row is open. If the image is missing, ambiguous or stale, it uses the app’s [static menu bar symbol](Sources/StatusGlyph.swift) or app icon. A bundled symbol preserves the app’s design but cannot show changing state on its own. The iKuuu wordmark, for example, conveys no connection status. Closing the row discards live images. Small teal numbers distinguish multiple buttons from the same app.
 
 The tray counts each [supported messaging app](Sources/BadgeTotal.swift) in the row once. Totals above 99 display as `99+`. WeChat can provide a number through the menu button or Dock badge. After a positive Dock reading, Tuckbar uses the Dock for that running instance. A dot alone adds zero. ChatGPT and Codex never add to the total.
 
-In [1.3 testing](docs/VALIDATION.md), idle ChatGPT 26.1212.32238 and WeChat 4.1.5 supplied static symbols. Real ChatGPT blue-dot and WeChat dot-only transitions remain unverified. Use **Keep in Menu Bar** if seeing the original indicator matters.
+In [1.4.1 testing](docs/COMPATIBILITY.md), a temporary button supplied live changes from clear to blue to red and back to clear. A real WeChat number also reached an isolated row once. Real ChatGPT blue-dot and WeChat dot-only transitions remain unverified. Use **Keep in Menu Bar** if seeing the original indicator matters.
 
 ## Access and privacy
 
-Accessibility lets Tuckbar identify buttons, read available labels, images and counts, and request the action you click. It observes clicks to dismiss the row and handle the clock. On macOS 12 through 26, the divider check uses only the window level and bounds of status items. This happens locally without capturing the screen, opening conversations or uploading data.
+Accessibility lets Tuckbar identify buttons, read available labels, images and counts, and request the action you click. It observes clicks to dismiss the row and handle the clock. On macOS 12 through 26, the divider check uses only the window level and bounds of status items. Tuckbar uses no screen recording or screenshots. It processes these signals locally, without opening conversations or uploading data.
 
 ## Troubleshooting
 
-- **macOS says the app requires a newer version.** Version 1.3 required macOS 27. Build 1.4 from this source and open the new copy in Applications. On macOS 12–26 the app selects divider mode.
+- **macOS says the app requires a newer version.** Version 1.3 required macOS 27. Build 1.4.1 from this source and open the new copy in Applications. On macOS 12–26 the app selects divider mode.
 - **Tuckbar still asks for access.** Confirm you opened the installed copy. Toggle its permission off and on. If needed, remove only the old Tuckbar entry and add `/Applications/Tuckbar.app` again.
 - **An icon is missing.** Choose **Show All Items** and check the app’s own icon preference. Where available, check **System Settings → Menu Bar → Allow in the Menu Bar**. Choose **Resume Hiding** to rescan.
-- **A button appears in both rows.** Check the tray menu for **Second row · Originals visible**. On macOS 12 through 26, try [adjusting the divider](#choose-what-stays-in-the-menu-bar).
+- **An icon still appears in both rows.** On macOS 12 through 26, right-click the tray and choose **Place Divider Automatically**. If the problem persists, **Copy Hiding Status** copies just the app and macOS versions, the placement result and icon totals. No screenshot is needed. On newer systems, **Second row · Originals visible** indicates mirror mode.
 
 ## Development and license
 

@@ -56,6 +56,58 @@ enum StatusArtworkTests {
         return result as Data
     }
 
+    private static func checkImageSources() {
+        let empty = [] as NSArray
+        let pixels = raster(.png) { x, y in x == y ? black : clear }
+        let otherPixels = raster(.png) { x, y in x == 2 * y ? black : clear }
+        let scalar = pixels as NSData, indexed = [pixels] as NSArray
+        let oversized = Data(repeating: 0, count: StatusBitmap.maximumBytes + 1) as NSData
+        let maximum = Data(repeating: 1, count: StatusBitmap.maximumBytes) as NSData
+        check(ArtworkPayload(empty) != nil && ArtworkPayload(empty)?.bytes == nil,
+              "A valid empty image array is distinct from a failed read.")
+        check(ArtworkPayload(scalar)?.bytes == pixels && ArtworkPayload(indexed)?.bytes == pixels,
+              "Scalar and indexed image bytes must agree.")
+        check(ArtworkPayload(maximum)?.bytes?.count == StatusBitmap.maximumBytes,
+              "The encoded byte limit is inclusive.")
+        let malformed: [AnyObject] = [NSNull(), "image" as NSString, Data() as NSData, [Data()] as NSArray,
+                                      [NSNull()] as NSArray, [indexed] as NSArray, [pixels, pixels] as NSArray,
+                                      [pixels, otherPixels] as NSArray, oversized, [oversized] as NSArray]
+        for value in malformed {
+            check(ArtworkPayload(value) == nil, "Malformed, multiple or excessive image values must fail closed.")
+        }
+
+        func resolve(_ raw: AnyObject, _ children: [AnyObject]) -> ArtworkPayload? {
+            guard let button = ArtworkPayload(raw) else { return nil }
+            return ArtworkPayload.resolve(button: button, imageChildren: children, read: ArtworkPayload.init)
+        }
+        check(resolve(empty, []) != nil && resolve(empty, [empty])?.bytes == nil,
+              "An absent image should still permit an independent explicit dot label.")
+        check(resolve(scalar, [])?.bytes == pixels && resolve(indexed, [])?.bytes == pixels,
+              "A button can supply artwork without a child.")
+        check(resolve(empty, [scalar])?.bytes == pixels && resolve(empty, [indexed])?.bytes == pixels,
+              "An empty direct array must allow one valid image child.")
+        check(resolve(scalar, [indexed])?.bytes == pixels && resolve(indexed, [scalar])?.bytes == pixels,
+              "The same image on one button and one child must be accepted once.")
+        check(resolve(scalar, [otherPixels as NSData]) == nil && resolve(scalar, [empty]) == nil,
+              "Do not combine parent pixels with conflicting or unverified child labels.")
+        check(resolve(scalar, [indexed, indexed]) == nil && resolve(empty, [scalar, otherPixels as NSData]) == nil,
+              "Two image children are ambiguous even when their bytes agree.")
+        for value in malformed {
+            check(resolve(value, [indexed]) == nil && resolve(scalar, [value]) == nil,
+                  "A valid source cannot override a malformed competing source.")
+        }
+        let shared = resolve(scalar, [indexed])?.bytes
+        let fresh = ArtworkFrame(owner: weChat, data: shared, imageLabels: ["red dot"])
+        check(fresh?.mark == .redDot && fresh?.presentation().needsDot == true,
+              "A verified monochrome image still supports an explicit status label.")
+        let cleared = ArtworkFrame(owner: weChat, data: shared, buttonLabels: ["no dot"],
+                                   imageLabels: ["red dot"], previous: fresh)
+        check(cleared?.bitmap != nil && cleared?.mark == nil && cleared?.presentation().needsDot == false,
+              "Reused image bytes must not override an explicit clear.")
+        check(ArtworkFrame(owner: weChat, data: shared, buttonLabels: ["badge 5"], previous: fresh)?.mark == nil,
+              "A duplicate image does not turn a parent title into an embedded badge.")
+    }
+
     private static func checkDecoding() {
         for bytes in [Data(), Data("invalid raster".utf8), Data([0x89, 0x50, 0x4e, 0x47])] {
             check(StatusBitmap(bytes, owner: chat) == nil, "Empty or invalid data should clear the frame.")
@@ -92,11 +144,43 @@ enum StatusArtworkTests {
                 check(!StatusArtwork(image: symbol, mark: nil).needsDot, "An unlabeled symbol requested a dot.")
                 for mark in [ArtworkMark.blueDot, .redDot] {
                     check(StatusArtwork(image: symbol, mark: mark).needsDot == isTemplate,
-                          "Only template symbols should receive an explicit color overlay.")
+                          "Without a verified pixel analysis, only template icons may receive a dot.")
                 }
             }
             let opaque = raster(type) { _, _ in black }
             check(StatusBitmap(opaque, owner: weChat)?.template == false, "Opaque backgrounds cannot be templates.")
+        }
+    }
+
+    private static func checkGrayLabels() {
+        for type in [UTType.png, .tiff] {
+            let neutral = raster(type) { x, y in (5...20).contains(x) && (6...25).contains(y) ? gray : clear }
+            for (owner, label, expected, opposite) in [(chat, "blue dot", ArtworkMark.blueDot, "red dot"),
+                                                       (codex, "蓝点", .blueDot, "红点"),
+                                                       (weChat, "红点", .redDot, "蓝点")] {
+                let plain = ArtworkFrame(owner: owner, data: neutral)
+                check(plain?.mark == nil && plain?.presentation().needsDot == false,
+                      "A gray glyph alone cannot establish a status.")
+                let active = ArtworkFrame(owner: owner, data: neutral, buttonLabels: [label], previous: plain)
+                let shown = active?.presentation()
+                check(shown?.mark == expected && shown?.needsDot == true && shown?.image?.isTemplate == false,
+                      "Show a verified dot on a gray glyph without changing its tint.")
+                let fromImage = ArtworkFrame(owner: owner, data: neutral, imageLabels: [label], previous: active)
+                check(fromImage?.presentation().needsDot == true, "The image can supply the explicit dot label.")
+                for labels in [[], [opposite], [label, "no dot"], [label, opposite]] {
+                    let reset = ArtworkFrame(owner: owner, data: neutral, buttonLabels: labels, previous: active)
+                    check(reset?.mark == nil && reset?.presentation().needsDot == false,
+                          "Repeated gray pixels cannot preserve a cleared or conflicting label.")
+                }
+                let accent = glyph(expected == .blueDot ? blue : red, .isolatedPixel, type: type)
+                let colored = ArtworkFrame(owner: owner, data: accent, buttonLabels: [label])
+                check(colored?.mark == expected && colored?.presentation().needsDot == false &&
+                      colored?.presentation().image?.isTemplate == false,
+                      "Even a small colored detail rules out a separate dot.")
+                let quiet = ArtworkFrame(owner: owner, data: accent, previous: colored)
+                check(quiet?.mark == nil && quiet?.presentation().needsDot == false,
+                      "Colored detail alone cannot establish a status.")
+            }
         }
     }
 
@@ -321,7 +405,9 @@ enum StatusArtworkTests {
     }
 
     static func main() {
+        checkImageSources()
         checkDecoding()
+        checkGrayLabels()
         checkDots()
         checkLabels()
         checkBadgeHistory()

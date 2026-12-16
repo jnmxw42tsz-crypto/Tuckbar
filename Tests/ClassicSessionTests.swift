@@ -45,6 +45,11 @@ final class NSStatusItem {
     init(right: CGFloat, length: CGFloat) { self.right = right; self.length = length }
     var button: NSStatusItem? { self }
     var window: NSStatusItem? { self }
+    var staleWideOrigin = false
+    var frame: CGRect {
+        if staleWideOrigin && length > 100 { return CGRect(x: right - 14, y: 878, width: length, height: 22) }
+        return bounds
+    }
     var bounds: CGRect { CGRect(x: right - length, y: 878, width: length, height: 22) }
     func convert(_ rect: CGRect, to: Any?) -> CGRect { rect }
     func convertToScreen(_ rect: CGRect) -> CGRect { rect }
@@ -91,12 +96,14 @@ extension TimeInterval { static func now() -> Self { ProcessInfo.processInfo.sys
 struct MenuItemRef {
     let pid: pid_t
     let frame: CGRect
+    var token: Int = 0
+    var visibleInExtrasBar: Bool?
     var bundleID: String { "fixture.\(pid)" }
     var classic: MenuItemRef? { self }
     var application: MenuItemRef { self }
     var isTerminated: Bool { false }
     func isCurrent(pid: pid_t, id: String) -> Bool { self.pid == pid && bundleID == id }
-    func sameElement(as other: Self) -> Bool { pid == other.pid }
+    func sameElement(as other: Self) -> Bool { pid == other.pid && token == other.token }
 }
 
 struct ClassicMenuSnapshot {
@@ -167,7 +174,7 @@ enum ClassicSessionTests {
         @MainActor func requestFold() {
             bar.start(pins: pins)
             scan(open, visible)
-            precondition(system.divider?.length == 14 && catalogs.last == [1, 2, 3] && rows.last == [1, 3],
+            precondition(!bar.isDrawerSafe && system.divider?.length == 14 && catalogs.last == [1, 2, 3] && rows.last == [],
                          "Install a slim divider first")
             precondition(defaults.integer(forKey: "NSStatusItem Preferred Position Tuckbar.Section") == 341,
                          "Request placement just left of the pin")
@@ -175,13 +182,13 @@ enum ClassicSessionTests {
             precondition(system.divider?.length == 14, "One settled reading cannot collapse the bar")
             scan(narrow, visible)
             precondition(system.divider?.length == 2880 && system.divider?.isEnabled == false)
-            precondition(bar.foldedCount == 0 && rows.last == [1, 3], "A request is not a verified fold")
+            precondition(!bar.isDrawerSafe && bar.foldedCount == 0 && rows.last == [], "A request is not a verified fold")
         }
 
         requestFold()
         scan(closed, folded)
         clock.advance(3.5)
-        precondition(bar.foldedCount == 1 && rows.last == [1] && system.divider?.length == 2880,
+        precondition(bar.isDrawerSafe && bar.foldedCount == 1 && rows.last == [1] && system.divider?.length == 2880,
                      "Verified fold survives the watchdog and keeps the pin and right-hand item visible")
         bar.refresh()
         clock.advance(0.5)
@@ -215,23 +222,23 @@ enum ClassicSessionTests {
         clock.advance(3)
         precondition(system.divider?.length == 2880 && MenuAccess.pending == nil)
         clock.advance(0.5)
-        precondition(system.divider == nil && bar.foldedCount == 0, "A blocked verification must time out")
+        precondition(bar.isDrawerSafe && system.divider == nil && bar.foldedCount == 0, "A blocked verification must time out")
         allowed = true
         bar.refresh()
         scan(open, visible)
-        precondition(system.divider == nil && rows.last == [1, 3], "Keep the row during retry backoff")
+        precondition(system.divider == nil && rows.last == [], "Do not mirror visible controls during retry backoff")
 
         requestFold()
         scan(closed.filter { $0 != pin }, folded)
-        precondition(system.divider == nil && bar.foldedCount == 0 && rows.last == [1, 3],
+        precondition(system.divider == nil && bar.foldedCount == 0 && rows.last == [],
                      "Release if a pinned slot disappears")
         requestFold()
         scan(narrow, visible)
-        precondition(system.divider == nil && rows.last == [1, 3], "A refused expansion leaves originals visible")
+        precondition(system.divider == nil && rows.last == [], "A refused expansion leaves originals visible")
         requestFold()
         system.divider?.isVisible = false
         scan(closed, folded)
-        precondition(system.divider == nil && bar.foldedCount == 0 && rows.last == [1, 3],
+        precondition(system.divider == nil && bar.foldedCount == 0 && rows.last == [],
                      "A stale wide window cannot stand in for a disappeared divider")
 
         // Fail automatic placement three times in the same session. Quiet
@@ -254,13 +261,13 @@ enum ClassicSessionTests {
         bar.start(pins: pins)
         scan(open, visible)
         scan([pin, right, anchor], ClassicMenuSnapshot(items: [items[1]], unanswered: [3]))
-        precondition(catalogs.last == [2, 3] && rows.last == [3] && system.divider == nil,
+        precondition(catalogs.last == [2, 3] && rows.last == [] && system.divider == nil,
                      "Only the unanswered owner keeps its previous button after another owner removes one")
         bar.start(pins: pins)
         scan(open, visible)
         scan([], ClassicMenuSnapshot(items: [items[1]], interrupted: true, complete: false,
                                      completeExceptForUnplacedItems: false))
-        precondition(rows.last == [1, 3] && system.divider == nil,
+        precondition(catalogs.last == [2, 1, 3] && rows.last == [] && system.divider == nil,
                      "An interrupted scan cannot establish which owners removed their buttons")
 
         requestFold()
@@ -304,6 +311,254 @@ enum ClassicSessionTests {
         precondition(rows.count == beforeLoss + 1 && rows.last == [1, 3] && system.divider == nil,
                      "Row-only mode cannot install a divider, even manually")
         mirror.stop()
+        testCrowdedBar()
+        testLifecycleChanges()
         print("Classic session checks passed with simulated status items and time.")
+    }
+
+    @MainActor static func testCrowdedBar() {
+        enum Scenario: CaseIterable {
+            case crowded, rightMismatch, staleOrigin, staleAX, growTray, unknownLeft, refused, missingTray, missingControl, interrupted
+        }
+        let clock = DispatchQueue.main, system = NSStatusBar.system
+        func slot(_ x: CGFloat, _ width: CGFloat = 22) -> CGRect {
+            CGRect(x: x, y: 0, width: width, height: 22)
+        }
+        // Three existing overflow buttons, then three visible ones. Only the
+        // latter should count as newly folded. One has a wide status label.
+        let parked = [CGRect.zero, slot(-4100), CGRect(x: -1, y: 899, width: 22, height: 22)]
+        let visible = [slot(940), slot(980, 62), slot(1050)]
+        let moved = visible.map { $0.offsetBy(dx: -4200, dy: 0) }
+        let right = slot(1250), anchor = slot(1300), control = slot(1370, 70)
+        let fixed = [slot(1110, 34), slot(1160, 60), right, anchor, control]
+        let all: Set<pid_t> = [1, 2, 3, 4, 5, 6]
+
+        @MainActor func run(_ scenario: Scenario) {
+            let tray = NSStatusItem(right: anchor.maxX, length: anchor.width)
+            var row: [pid_t] = []
+            var originalsVisible = true
+            let bar = ClassicBar(mode: .classic, tray: tray, defaults: UserDefaults(), canUpdate: { true },
+                                 publish: { _, items in
+                row = items.map(\.pid)
+                precondition(row.count == Set(row).count, "No duplicate drawer entries")
+                if originalsVisible {
+                    precondition(Set(row).isSubset(of: [1, 2, 3]),
+                                 "Never commit visible originals before fold: \(scenario)")
+                    let expected: [pid_t] = scenario == .unknownLeft ? [2, 3] : [1, 2, 3]
+                    precondition(row == expected,
+                                 "Keep unambiguous overflow controls while originals are visible: \(scenario)")
+                }
+                precondition(!row.contains(7), "A right-hand owner must not become a hidden button")
+            }, lostAccess: { preconditionFailure("Unexpected permission change") })
+            defer { bar.stop() }
+            bar.start(pins: MenuBarPins())
+            var confirmedAt: TimeInterval?
+            var sawLine = false, attempted = false, injected = false
+            // Feed actual scheduled scans, independent of the precise settle
+            // delays. The time limit only bounds a stalled state machine.
+            for _ in 0..<250 {
+                clock.advance(0.1)
+                guard MenuAccess.pending != nil else { continue }
+                let divider = system.divider
+                let wide = (divider?.length ?? 0) > 100
+                let settled = confirmedAt != nil && wide
+                originalsVisible = !wide || scenario == .refused
+                var frames = parked + (originalsVisible || scenario == .staleAX ? visible : moved)
+                var windows = fixed + (originalsVisible ? visible : [])
+                if let divider, !wide {
+                    if scenario == .staleOrigin { divider.staleWideOrigin = true }
+                    sawLine = true
+                    windows.append(slot(divider.right - divider.length, divider.length))
+                }
+                // No CG spacer is returned, even when the independently
+                // measured AppKit divider spans more than the whole screen.
+                if scenario == .rightMismatch {
+                    frames.append(settled ? right.offsetBy(dx: 15, dy: 0) : right)
+                }
+                if settled && scenario == .growTray {
+                    tray.length = 52
+                    divider?.right = 1060
+                    windows = windows.map { rect in
+                        if rect == anchor { return slot(1270, 52) }
+                        return rect.minX < anchor.minX ? rect.offsetBy(dx: -30, dy: 0) : rect
+                    }
+                }
+                if scenario == .unknownLeft { windows.append(slot(870)) }
+                if settled && scenario == .missingTray { windows.removeAll { $0 == anchor } }
+                if settled && scenario == .missingControl { windows.removeAll { $0 == control } }
+                let interrupted = settled && scenario == .interrupted
+                let owners = frames.enumerated().map {
+                    // The owner can explicitly report a frameless extra as
+                    // out of view. In the ambiguous case it reports nothing.
+                    MenuItemRef(pid: pid_t($0.offset + 1), frame: $0.element,
+                                visibleInExtrasBar: $0.offset == 0 && scenario != .unknownLeft ? false : nil)
+                }
+                MenuAccess.take()(ClassicMenuSnapshot(items: owners, interrupted: interrupted, complete: false,
+                                                       completeExceptForUnplacedItems: !interrupted), windows)
+                let expanded = (system.divider?.length ?? 0) > 100
+                attempted = attempted || expanded
+                if scenario == .unknownLeft {
+                    precondition(!expanded && bar.foldedCount == 0, "An unowned left-hand slot blocks expansion")
+                    continue
+                }
+                if scenario == .refused {
+                    precondition(bar.foldedCount == 0, "A wide request alone cannot prove the originals moved")
+                    if wide && !expanded { return }
+                    continue
+                }
+                if bar.foldedCount > 0 {
+                    precondition(wide && expanded && sawLine && bar.foldedCount == 3,
+                                 "Count only the three newly folded controls: \(scenario)")
+                    precondition(row.count == 6 && Set(row) == all, "Keep the three parked buttons exactly once")
+                    if confirmedAt == nil { confirmedAt = clock.systemUptime }
+                }
+                if settled {
+                    injected = true
+                    if [.crowded, .staleOrigin, .staleAX, .growTray, .rightMismatch].contains(scenario) {
+                        precondition(expanded && bar.foldedCount == 3, "Keep a verified fold across later scans: \(scenario)")
+                        if let confirmedAt, clock.systemUptime - confirmedAt > 3.2 { return }
+                    } else if !expanded && bar.foldedCount == 0 {
+                        precondition(row == [1, 2, 3],
+                                     "Release a failed fold without exposing duplicate originals: \(scenario)")
+                        return
+                    }
+                }
+            }
+            if scenario == .unknownLeft {
+                precondition(!attempted && Set(row) == [2, 3], "An unknown leading slot may own the missing frame")
+                return
+            }
+            preconditionFailure("Crowded bar did not settle safely: \(scenario), expanded=\(attempted), rechecked=\(injected)")
+        }
+        for scenario in Scenario.allCases { run(scenario) }
+    }
+
+    @MainActor static func testLifecycleChanges() {
+        let clock = DispatchQueue.main, system = NSStatusBar.system
+        let tray = NSStatusItem(right: 1322, length: 22)
+        let defaults = UserDefaults()
+        var row = [Int]()
+        let bar = ClassicBar(mode: .classic, tray: tray, defaults: defaults, canUpdate: { true },
+                             publish: { _, items in row = items.map(\.token) },
+                             lostAccess: { preconditionFailure("Unexpected access change") })
+        func slot(_ x: CGFloat, _ width: CGFloat = 22) -> CGRect {
+            CGRect(x: x, y: 0, width: width, height: 22)
+        }
+        let left = slot(1000), sibling = slot(960), anchor = slot(1300), line = slot(1076, 14)
+        let suffix = [slot(1100), anchor]
+        let a = MenuItemRef(pid: 1, frame: left), b = MenuItemRef(pid: 1, frame: sibling, token: 1)
+        let hidden = MenuItemRef(pid: 1, frame: slot(-1880))
+        let late = MenuItemRef(pid: 1, frame: slot(-1920), token: 1)
+        let missing = MenuItemRef(pid: 1, frame: .zero)
+        let parked = MenuItemRef(pid: 3, frame: .zero, token: 3, visibleInExtrasBar: false)
+        @MainActor func scan(_ items: [MenuItemRef], _ windows: [CGRect]) {
+            for _ in 0..<250 {
+                clock.advance(0.1)
+                if MenuAccess.pending != nil { break }
+            }
+            MenuAccess.take()(ClassicMenuSnapshot(items: items), windows)
+        }
+        @MainActor func request() {
+            bar.start(pins: MenuBarPins())
+            scan([a], [left] + suffix)
+            for _ in 0..<5 where system.divider?.length == 14 { scan([a], [left, line] + suffix) }
+            precondition(!bar.isDrawerSafe && (system.divider?.length ?? 0) > 100)
+        }
+
+        request()
+        scan([hidden], suffix)
+        precondition(bar.diagnostic == "placement=verified matched=1 parked=0 hidden=1" && row == [0])
+        scan([late, hidden], suffix)
+        precondition(!bar.isDrawerSafe && system.divider == nil && row.isEmpty,
+                     "Re-plan before claiming a late sibling of the same owner")
+        scan([b, a], [sibling, left] + suffix)
+        for _ in 0..<5 where system.divider?.length == 14 { scan([b, a], [sibling, left, line] + suffix) }
+        scan([hidden, late], suffix)
+        precondition(bar.isDrawerSafe && bar.foldedCount == 2 && row == [1, 0],
+                     "Retain verified pre-fold order across a changed AX enumeration")
+
+        bar.start(pins: MenuBarPins())
+        scan([a, parked], [left] + suffix)
+        scan([hidden, parked], [line] + suffix)
+        precondition(bar.isDrawerSafe && system.divider == nil && row == [3],
+                     "Removing a slim divider restores a newly displaced button")
+
+        bar.start(pins: MenuBarPins())
+        scan([a], [left] + suffix)
+        for _ in 0..<3 {
+            scan([missing], [left] + suffix)
+            precondition(row.isEmpty, "A lost AX frame is not proof that a visible original moved")
+        }
+        bar.start(pins: MenuBarPins())
+        scan([missing], [])
+        precondition(bar.isDrawerSafe && row.isEmpty && bar.placement == .unavailable,
+                     "No visible geometry cannot turn a missing frame into confirmed overflow")
+
+        bar.start(pins: MenuBarPins())
+        scan([missing], [left] + suffix)
+        precondition(row.isEmpty && bar.placement == .blocked,
+                     "A frameless button could be the unidentified leading slot")
+
+        // The first window has an owner, but either of the next two can
+        // belong to a frameless button. Do not assume they are Apple controls.
+        let uncertain = MenuItemRef(pid: 4, frame: .zero, token: 4)
+        let knownVisible = MenuItemRef(pid: 5, frame: .zero, token: 5, visibleInExtrasBar: true)
+        let behind = [slot(1100), slot(1150), anchor]
+        let withoutFrames = [uncertain, knownVisible, parked]
+        bar.start(pins: MenuBarPins())
+        scan([a] + withoutFrames, [left] + behind)
+        precondition(row == [3] && !bar.isDrawerSafe, "Accept only the owner's confirmed overflow")
+        for _ in 0..<5 where system.divider?.length == 14 {
+            scan([a] + withoutFrames, [left, line] + behind)
+            precondition(row == [3], "A slim divider must not admit ambiguous originals")
+        }
+        scan([hidden] + withoutFrames, behind)
+        precondition(bar.placement == .verified && row == [3, 0],
+                     "Keep unidentified right slots out of a verified drawer")
+        scan([hidden, uncertain, knownVisible, MenuItemRef(pid: 3, frame: .zero, token: 3,
+                                                           visibleInExtrasBar: true)], behind)
+        precondition(row == [0], "Remove a parked item when its owner confirms visibility")
+
+        bar.start(pins: MenuBarPins())
+        scan([a] + withoutFrames, [left] + behind)
+        scan([a] + withoutFrames, [left] + behind)
+        precondition(bar.placement == .misplaced && row == [3],
+                     "Do not mirror unknown originals when the divider never appears")
+        bar.start(pins: MenuBarPins())
+        scan([uncertain, knownVisible], [anchor])
+        precondition(row == [4], "An explicitly visible owner takes precedence over missing window geometry")
+        bar.start(pins: MenuBarPins())
+        scan([a], [left] + suffix)
+        scan([missing], [slot(820).offsetBy(dx: 0, dy: 970)])
+        precondition(bar.placement == .unavailable && row.isEmpty, "An unrelated display cannot prove overflow")
+        tray.length = 52
+        scan([missing], [slot(930), slot(970), slot(1270, 52)])
+        precondition(row.isEmpty, "Keep the prior witness after a tray resize and missing bar")
+        tray.length = 22
+
+        bar.start(pins: MenuBarPins())
+        scan([a], [left] + suffix)
+        scan([a], [left, line, anchor])
+        precondition(bar.placement == .misplaced && system.divider == nil,
+                     "The narrow divider may not discard a previously visible unowned control")
+
+        request()
+        clock.advance(0.5)
+        let delayed = MenuAccess.take()
+        clock.advance(3.0)
+        precondition(bar.isDrawerSafe && system.divider == nil && bar.placement == .unverified)
+        delayed(ClassicMenuSnapshot(items: [hidden]), suffix)
+        precondition(row.isEmpty && system.divider == nil, "Ignore a late response after verification timed out")
+
+        bar.start(pins: MenuBarPins())
+        scan([a], [left] + suffix)
+        let key = "NSStatusItem Preferred Position Tuckbar.Section"
+        let initial = defaults.integer(forKey: key)
+        system.divider?.right = 940
+        scan([a], [left, slot(926, 14)] + suffix)
+        precondition(bar.placement == .misplaced && system.divider == nil)
+        scan([a], [left] + suffix)
+        precondition(defaults.integer(forKey: key) < initial, "Move the next automatic hint right after a left miss")
+        bar.stop()
     }
 }

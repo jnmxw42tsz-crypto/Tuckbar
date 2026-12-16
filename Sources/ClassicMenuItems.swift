@@ -15,8 +15,8 @@ struct ClassicMenuSnapshot {
     /// can reject that owner. An incomplete *known* extras bar fails closed.
     var completeExceptForUnplacedItems: Bool { !interrupted && unresolved.isEmpty }
 
-    /// New folds need reliable geometry. An existing fold may push a
-    /// verified button offscreen while its AX identity remains intact.
+    /// A full set of frames is useful for diagnostics. A crowded bar can
+    /// still have a safe, independently verified group beside parked extras.
     var complete: Bool { completeExceptForUnplacedItems && !items.contains { $0.frame.isEmpty } }
 
     mutating func block(pid: pid_t, frame: CGRect?) {
@@ -35,6 +35,13 @@ struct ClassicMenuSnapshot {
 struct ClassicMenuOrigin {
     let application: NSRunningApplication
     let uniqueIdentifier: Bool
+    let visibleInExtrasBar: Bool?
+
+    init(application: NSRunningApplication, uniqueIdentifier: Bool, visibleInExtrasBar: Bool? = nil) {
+        self.application = application
+        self.uniqueIdentifier = uniqueIdentifier
+        self.visibleInExtrasBar = visibleInExtrasBar
+    }
 
     func isCurrent(pid: pid_t, id: String) -> Bool {
         application.processIdentifier == pid && !application.isTerminated &&
@@ -80,6 +87,25 @@ enum ClassicMenu {
         if fieldError(value) == .noValue { return [] }
         guard let list = value as? [AnyObject], list.count <= 64 else { return nil }
         return list
+    }
+
+    /// AXVisibleChildren is optional. Only two matching, explicit arrays can
+    /// establish that a button is absent. An AX error is never an empty list.
+    static func visibleChildren<Element: Hashable>(_ first: AnyObject, _ last: AnyObject,
+                                                   among children: Set<Element>,
+                                                   owned: (AnyObject) -> Element?) -> Set<Element>? {
+        func subset(_ value: AnyObject) -> Set<Element>? {
+            guard CFGetTypeID(value) == CFArrayGetTypeID(), let list = value as? [AnyObject],
+                  list.count <= children.count else { return nil }
+            var result = Set<Element>()
+            for object in list {
+                guard let child = owned(object), children.contains(child),
+                      result.insert(child).inserted else { return nil }
+            }
+            return result
+        }
+        guard let before = subset(first), let after = subset(last), before == after else { return nil }
+        return before
     }
 
     private static func fieldError(_ value: AnyObject) -> AXError? {
@@ -223,8 +249,9 @@ enum ClassicMenu {
                 snapshot.rootUnavailable(pid: pid, id: id, error: status)
                 return
             }
+            let childKeys = [kAXChildrenAttribute] + (discovering ? [kAXVisibleChildrenAttribute] : [])
             guard let bar = owned(raw, by: pid), !CFEqual(root, bar), shouldProceed(),
-                  let info = fields(bar, [kAXRoleAttribute, kAXChildrenAttribute]),
+                  let info = fields(bar, [kAXRoleAttribute] + childKeys),
                   info[0] as? String == kAXMenuBarRole, let children = ClassicMenu.children(info[1])
             else { snapshot.unresolved.insert(pid); return }
             guard !children.isEmpty else { return }
@@ -258,13 +285,18 @@ enum ClassicMenu {
             // Recheck membership on the same bar. A sibling could have
             // disappeared or moved to another bar during this read.
             guard !app.isTerminated, shouldProceed(),
-                  let latest = fields(bar, [kAXChildrenAttribute])?.first as? [AnyObject],
+                  let final = fields(bar, childKeys), let latest = final[0] as? [AnyObject],
                   latest.count == children.count, zip(children, latest).allSatisfy({ CFEqual($0, $1) })
             else { snapshot.unresolved.insert(pid); return }
+            var visible: Set<AXUIElement>?
+            if discovering, seen.count == children.count, !snapshot.unresolved.contains(pid) {
+                visible = ClassicMenu.visibleChildren(info[2], final[1], among: seen) { owned($0, by: pid) }
+            }
             for (slot, entry) in batch.enumerated() {
                 let unique = batch.count == children.count && !entry.identifier.isEmpty &&
                     batch.filter { $0.identifier == entry.identifier }.count == 1
-                let origin = ClassicMenuOrigin(application: app, uniqueIdentifier: unique)
+                let origin = ClassicMenuOrigin(application: app, uniqueIdentifier: unique,
+                                               visibleInExtrasBar: visible?.contains(entry.button))
                 snapshot.items.append(.classicButton(entry.button, origin: origin, id: id, slot: slot,
                                                      frame: entry.frame, identifier: entry.identifier,
                                                      detail: entry.detail))

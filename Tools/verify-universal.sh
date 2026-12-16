@@ -20,5 +20,13 @@ for arch in arm64 x86_64; do
         exit 1
     fi
 done
+# Keep the release independent of screen recording. Check both slices in the
+# actual deliverable, including dynamically named APIs. Ordinary AX images and
+# the metadata-only CGWindowListCopyWindowInfo query are intentionally allowed.
+if grep -aEq 'ScreenCaptureKit|SCScreenshotManager|SCShareableContent|CG(Preflight|Request)ScreenCaptureAccess|CGWindowListCreateImage|CGDisplay(CreateImage|StreamCreate)|AVCaptureScreenInput|NSScreenCaptureUsageDescription' "$exe" ||
+   plutil -extract NSScreenCaptureUsageDescription raw "$app/Contents/Info.plist" >/dev/null 2>&1; then
+    echo 'Unexpected screen capture reference in Tuckbar.' >&2
+    exit 1
+fi
 codesign --verify --all-architectures --strict "$app"
 printf 'Verified arm64 and x86_64 signatures and macOS %s deployment targets.\n' "$minimum"

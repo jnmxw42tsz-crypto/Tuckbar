@@ -1,101 +1,4 @@
 import AppKit
-import ApplicationServices
-
-/// Read just the verified extra and its own immediate image. Menus, windows,
-/// documents and screen content are outside this reader's scope.
-private enum ArtworkReader {
-    typealias Frame = ArtworkFrame
-
-    static func read(_ item: MenuItemRef, previous: Frame?, deadline: DispatchTime,
-                     ticket: Progress, allowAlias: Bool, extras: inout [pid_t: [MenuItemRef]]) -> Frame? {
-        func current() -> Bool { !ticket.isCancelled && DispatchTime.now() < deadline }
-        func valid(_ element: AXUIElement) -> Bool {
-            var pid: pid_t = 0
-            return current() && AXUIElementGetPid(element, &pid) == .success && pid == item.pid &&
-                AXUIElementSetMessagingTimeout(element, 0.065) == .success
-        }
-        func fields(_ el: AXUIElement, _ keys: [String]) -> [AnyObject]? {
-            var raw: CFArray?
-            guard valid(el), AXUIElementCopyMultipleAttributeValues(el, keys as CFArray, [], &raw) == .success,
-                  let values = raw as? [AnyObject], values.count == keys.count else { return nil }
-            return values
-        }
-        func array(_ el: AXUIElement, _ name: String, limit: Int) -> [AnyObject]? {
-            var count = 0, values: CFArray?
-            guard valid(el) else { return nil }
-            let status = AXUIElementGetAttributeValueCount(el, name as CFString, &count)
-            if status == .attributeUnsupported || status == .noValue { return [] }
-            // A custom control can expose one scalar Data value instead of
-            // AppKit's one-element array. Never retry a busy or stale owner.
-            if name == "AXImageData", status == .illegalArgument || (status == .success && count == 0) {
-                guard current() else { return nil }
-                var scalar: CFTypeRef?
-                let result = AXUIElementCopyAttributeValue(el, name as CFString, &scalar)
-                if result == .noValue || result == .attributeUnsupported { return [] }
-                guard result == .success, let scalar, CFGetTypeID(scalar) == CFDataGetTypeID() else { return nil }
-                return [scalar]
-            }
-            guard status == .success, count >= 0, count <= limit else { return nil }
-            if count == 0 { return [] }
-            guard current(), AXUIElementCopyAttributeValues(el, name as CFString, 0, count, &values) == .success,
-                  let result = values as? [AnyObject], result.count == count else { return nil }
-            return result
-        }
-
-        guard current(), let button = MenuItems.artworkButton(item),
-              let direct = array(button, "AXImageData", limit: 1),
-              let children = array(button, kAXChildrenAttribute, limit: 8) else { return nil }
-        var source: AXUIElement?
-        for raw in children {
-            guard CFGetTypeID(raw) == AXUIElementGetTypeID() else { return nil }
-            let child = raw as! AXUIElement
-            guard let info = fields(child, [kAXRoleAttribute, kAXHiddenAttribute]),
-                  let role = info[0] as? String else { return nil }
-            if role == kAXImageRole {
-                guard source == nil, direct.isEmpty, info[1] as? Bool != true else { return nil }
-                source = child
-            }
-        }
-        let id = item.bundleID
-        let acceptsDot = MenuBarPins.liveApps.contains(id)
-        let keys = [kAXTitleAttribute, kAXValueAttribute, kAXDescriptionAttribute, kAXHelpAttribute, "AXStatusLabel"]
-        let buttonLabels = acceptsDot ? (fields(button, keys) ?? []).compactMap { $0 as? String } : []
-        let imageLabels: [String]
-        let bytes: Data?
-        if let source {
-            guard let raw = array(source, "AXImageData", limit: 1),
-                  raw.isEmpty || raw.first is Data else { return nil }
-            bytes = raw.first as? Data
-            imageLabels = (acceptsDot || BadgeTotal.eligible(id))
-                ? (fields(source, keys) ?? []).compactMap { $0 as? String } : []
-        } else {
-            guard direct.isEmpty || direct.first is Data else { return nil }
-            bytes = direct.first as? Data
-            imageLabels = []
-        }
-        guard current() else { return nil }
-        let frame = Frame(owner: id, data: bytes, buttonLabels: buttonLabels,
-                          imageLabels: imageLabels, previous: previous)
-        guard current() else { return nil }
-        if bytes == nil && frame == nil {
-            // An app can expose a second AX representation of its native
-            // button. A single matching stable ID on BOTH sides is required.
-            // Never replace the click handle or guess by order or app name.
-            guard allowAlias, source == nil, !item.isSupplementary, !item.identifier.isEmpty,
-                  ArtworkMark.permitsAlternateArtwork(after: buttonLabels) else { return nil }
-            if extras[item.pid] == nil {
-                let remaining = Double(deadline.uptimeNanoseconds - min(deadline.uptimeNanoseconds,
-                                                                       DispatchTime.now().uptimeNanoseconds)) / 1e9
-                extras[item.pid] = MenuItems.supplementaryItems(for: [item.pid: id], skipping: [],
-                                                               budget: min(0.12, remaining), requireComplete: true)
-            }
-            guard current(), let match = item.replacement(in: extras[item.pid] ?? []) else { return nil }
-            return read(match, previous: previous, deadline: deadline, ticket: ticket,
-                        allowAlias: false, extras: &extras)
-        }
-        return frame
-    }
-}
 
 /// Only an open row with the global preference enabled can start reads.
 /// The row never changes identity or order during a sampling session.
@@ -122,7 +25,7 @@ final class LiveArtworkCenter {
     }
 
     var enabled: Bool {
-        get { defaults.bool(forKey: Self.key) }
+        get { defaults.object(forKey: Self.key) == nil || defaults.bool(forKey: Self.key) }
         set {
             guard newValue != enabled else { return }
             defaults.set(newValue, forKey: Self.key)

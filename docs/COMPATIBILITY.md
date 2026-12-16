@@ -1,30 +1,34 @@
-# Tuckbar 1.4 compatibility
+# Tuckbar 1.4.1 compatibility
 
 The universal app targets macOS 12 Monterey and later on Intel and Apple silicon Macs that support the installed system. A successful command-line check means the executable loaded and selected the expected menu bar mode. Opening a real menu and restoring its icon need a separate desktop test.
 
 ## Verification matrix
 
-**1.4 build 5 · 16 December 2026**. The local test Mac runs macOS 27.2.1 (26B131) on Apple silicon. The target M2 Mac running Tahoe 26.3.1 was unavailable for testing.
+**1.4.1 build 6 · 16 December 2026.** The local test Mac runs macOS 27.2.1 (26B131) on Apple silicon. The reported duplicate icons were on an M3 Pro running Tahoe 26.7. There has been no desktop test of this build on that Mac or the separate M2 running Tahoe 26.3.1.
 
-| System | Processor or runtime | Expected mode | Command-line check | Desktop check |
+| System | Processor or runtime | Expected mode | Startup check | Desktop check |
 | --- | --- | --- | --- | --- |
 | macOS 12 Monterey | Intel and Apple silicon | `classic` | Pending | Pending |
 | macOS 13 Ventura through 15 Sequoia | Intel and Apple silicon | `classic` | Pending | Pending |
-| macOS 26 Tahoe, including 26.3.1 | Intel and Apple silicon | `classic` | Pending | Pending |
-| macOS 27.2.1 | Apple silicon | `hosted` | Passed | Isolated fixture only |
+| macOS Tahoe 26.3.1 | M2 | `classic` | Pending | Pending |
+| macOS Tahoe 26.7 | M3 Pro | `classic` | Pending | Retest original duplicate report |
+| macOS 27.2.1 | Apple silicon | `hosted` | Passed | Isolated button and offscreen row only |
 | macOS 27.2.1 | Intel code under Rosetta | `hosted` | Passed | Pending |
 
-The [1.3 validation record](VALIDATION.md) covers an earlier build. Rosetta runs Intel code on Apple silicon using the current Mac’s operating system. Native Intel and older macOS checks remain separate.
+Rosetta runs Intel code on Apple silicon using the current operating system. Native Intel and older macOS checks remain separate. The [1.3 validation record](VALIDATION.md) covers an earlier build.
 
 ### What passed locally
 
-- The extracted application matched the build byte for byte, including its executable, local signature, license and localized resources. Both CPU slices passed strict signature checks. The bundle and both executable slices specify macOS 12.0. The compatibility check rejected an unchanged 1.3 bundle with a 27.0 minimum before attempting to launch it.
-- The extracted executable completed its startup diagnostic on both architectures. Each reported build 5 and selected `hosted` on macOS 27.2.1. The diagnostic exits before creating a tray button. The application uses an ad hoc signature and has no Apple notarization ticket.
-- Both native and translated runs of `bash test.sh` passed the same 4,598 numbered checks, 26 drawer badge updates and 19 state transitions. They also passed the simulated divider lifecycle, artwork provider and offline packaging tests. The distribution tools in the release tests are simulated.
-- The mode selector chose `classic` for major versions 12 through 26 without evaluating the hosted interface. Simulated layouts included a 37-point menu bar, stacked displays, protected meters, placement failure, owner changes and recovery after an unanswered scan. These tests cannot establish how a physical Tahoe menu bar will place a divider.
-- An isolated native desktop check located a temporary fixture’s own status button, obtained its frame and delivered exactly one primary action. The fixture exited after the check. It did not operate the installed copy of Tuckbar or hide other applications’ icons.
+- The app and both executable slices specify macOS 12.0. The extracted app matched the local build, including the license and localized resources. The signature is ad hoc. The app has no Apple notarization ticket.
+- The startup diagnostic reported build 6 and selected `hosted` on both architectures. It exits before creating a tray button. Both architectures also passed type checking against the macOS 15.4 and 26.0 SDKs.
+- Both native and translated runs of `bash test.sh` passed the layout, discovery, badge, artwork, click and offline release suites. Drawer tests include 1× and 2× icon geometry, 26 badge updates and 19 state transitions. Distribution tools in the release tests are simulated.
+- The [simulated crowded bar](../Tests/ClassicSessionTests.swift) reproduced a visible group also appearing in the row with the 1.4 logic. With evidence for three existing overflow buttons, the new simulation keeps all six in the row and confirms three newly moved buttons. A separate test omits position and visibility data for three buttons that could occupy unknown slots. Only the three verified moves appear in that row. The same tests reject failed placement, a lost protected slot and a late verification result. They cover a missing wide divider window, a changing tray width and an extra added by an already running owner.
+- On the local desktop the [isolated Classic fixture](../Tests/Integration/README.md#test-the-classic-extras-bar-separately) changed its button image from clear to blue to red and back to clear. The production reader rejected two competing image sources, recovered the single image and delivered one primary action. The helper exited cleanly. The test did not change the user’s menu bar layout or send actions to chat apps.
+- The static loader found bundled marks for both ChatGPT clients and WeChat, plus a neutral wordmark in iKuuuVPN. These assets are read locally and are not redistributed. A read-only WeChat test verified a real numeric menu source against a single badge and the total in an offscreen row. Removing the test subscription cleared both. No actual number was recorded.
+- A separate fixture verified that a transparent gray glyph can show an explicit, owner-reported dot while retaining its original shading. No dot is added to colored artwork or when the signal is absent or conflicting.
+- The release check rejects references to known screen capture APIs in the executable and a screen capture permission description in the app. Tuckbar reads window geometry and owner-provided artwork without recording or capturing the screen.
 
-The full app’s first launch, actual folding, menu and popover placement, pinning and restoration on Tahoe still need a desktop check. Real ChatGPT blue-dot and WeChat dot-only transitions also remain unverified. The color transitions in the test suite use generated samples.
+A real notification changing and clearing in ChatGPT or WeChat remains unverified. Synthetic color changes and removing a test subscription cannot establish that behavior. Full desktop checks on Tahoe still need to confirm automatic placement, startup clicks, real menus and popovers, pinning and restoration.
 
 ## Check a built app
 
@@ -44,7 +48,7 @@ The script verifies both architectures, deployment targets and signatures. It ru
 
 Use the same build on each Mac. If Command Line Tools are available, run the command above with the matching project files. For the desktop check, quit any other copy of Tuckbar and pause competing menu bar managers first.
 
-1. Open Tuckbar normally. Review the Accessibility request. Once access is granted, check that the tray opens the second row.
+1. Open Tuckbar normally. Review the Accessibility request. Once access is granted, click the tray during startup. After placement settles, compare the two rows and check for duplicates. Right-click and choose **Copy Hiding Status** to record the outcome without app names or badge values.
 2. On macOS 12–26, check the divider with an ordinary app icon on its left and a pinned icon on its right. Verify that Tuckbar, Apple controls and any iStat meters stay accessible. Check a second arrangement with a protected item among the app icons.
 3. Open a menu and a popover from the row. Each click should trigger one action. Check a secondary menu if the app offers one.
 4. Pin and unpin an app, launch another app with a menu bar icon, then try **Show All Items** and **Resume Hiding**. In `mirror` mode, verify that the originals remain available throughout.

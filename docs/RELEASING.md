@@ -1,6 +1,6 @@
 # Releasing Tuckbar
 
-**1.4 build 5** targets macOS 12.0 and later. Use a Mac with Git and recent Xcode Command Line Tools that can build both `arm64` and `x86_64`. The app and test fixtures declare the same minimum. Test helpers run on the build Mac’s architecture.
+**1.4.1 build 6** targets macOS 12.0 and later. Use a Mac with Git and recent Xcode Command Line Tools that can build both `arm64` and `x86_64`. The app and test fixtures declare the same minimum. Test helpers run on the build Mac’s architecture.
 
 **Current release scope is source only.** The [MIT license](../LICENSE) covers Tuckbar’s code, original artwork and packaged app. Keep the copyright and permission notice with each copy. The build includes it in `Contents/Resources/LICENSE`. Local builds use an ad hoc signature. Publishing a GitHub release is a separate manual step.
 
@@ -31,7 +31,7 @@ For a quick offline check of the release scripts, run `bash Tests/ReleaseTests.s
 
 Build the extracted source with `bash build.sh`, then run `bash Tests/Compatibility.sh build/Tuckbar.app`. The diagnostic checks both signatures and deployment targets and reports the mode selected on this Mac. Record native and Rosetta results separately in the [compatibility matrix](COMPATIBILITY.md). A Rosetta pass cannot establish native Intel or older macOS behavior.
 
-- On macOS 12 through 26, expect `classic`. On an M2 Mac running Tahoe 26.3.1, test automatic and manual divider placement, then pin an icon inside the group. Check that the tray, pinned apps, system controls and meters remain accessible. If the layout cannot be verified, Tuckbar should keep or restore the originals.
+- On macOS 12 through 26, expect `classic`. On Tahoe 26.7 and 26.3.1, test automatic and manual divider placement, then pin an icon inside the group. Check that the tray, pinned apps, system controls and meters remain accessible. If the layout cannot be verified, Tuckbar should keep or restore the originals.
 - On macOS 27 or later, expect `hosted` when the [private interface](../Sources/MenuVisibility.m) is available. Otherwise the diagnostic reports `LIMITED` and exits with status 2. In `mirror` mode, confirm the originals stay visible.
 
 On each test Mac, [open a menu and popover, pause grouping and quit](../CONTRIBUTING.md#check-the-affected-behavior). Record any skipped desktop checks as pending. Keep the [1.3 results](VALIDATION.md) separate.

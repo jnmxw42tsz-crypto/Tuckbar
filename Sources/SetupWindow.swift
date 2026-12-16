@@ -154,10 +154,10 @@ private struct SetupContent: View {
                 } else {
                     heading(L("Your menu bar icons", "自动收起菜单栏图标"),
                             icons.isEmpty
-                            ? L("There are no app icons to tuck away yet. New icons will appear under the Tuckbar button.",
-                                "暂时没有可收起的应用图标。新增图标会自动收进菜单栏的 Tuckbar 按钮。")
+                            ? L("The second row is empty. Right-click Tuckbar to check your menu bar options.",
+                                "目前第二排是空的。右击 Tuckbar 可以查看菜单栏选项。")
                             : L("Click Tuckbar to open the row. Right-click for live icons or to keep selected apps in the menu bar.",
-                                "点按 Tuckbar 展开图标。右击可启用实时图标，\n或让选中的应用保留在顶栏。"))
+                                "点按 Tuckbar 展开图标。右击可设置实时图标，\n或让选中的应用保留在顶栏。"))
                     if !icons.isEmpty { TrayPreview(icons: icons) }
                 }
                 if let compatibilityNote { explanation(compatibilityNote) }

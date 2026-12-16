@@ -17,4 +17,5 @@ Please keep this report text-only. Leave out account names, messages, logs, and 
 
 ### Versions
 
+<!-- For macOS 12–26 hiding problems, right-click Tuckbar and choose Copy Hiding Status. Paste only that one line here. No screenshot is needed. -->
 <!-- Include your macOS and Tuckbar versions. If one app is affected, include its name and version too. -->

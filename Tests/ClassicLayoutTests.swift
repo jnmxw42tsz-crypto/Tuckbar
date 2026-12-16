@@ -127,6 +127,142 @@ enum ClassicLayoutTests {
               "A lost right-hand window reduces the verified slot count")
     }
 
+    private static func testLayeredMenuBar(_ check: (Bool, String) -> Void) {
+        let screen = CGRect(x: 0, y: 0, width: 1512, height: 982)
+        func rect(_ x: CGFloat, _ width: CGFloat = 32) -> CGRect {
+            CGRect(x: x, y: 0, width: width, height: 37)
+        }
+        let a = rect(910), b = rect(972, 60), line = rect(1050, 14)
+        let pin = rect(1090, 74), right = rect(1190), tray = rect(1260, 22), clock = rect(1367, 145)
+        let prefix = [a, b], suffix = [pin, right, tray, clock]
+        let bar = rect(0, screen.width), narrow = prefix + [line] + suffix
+        func layout(_ windows: [CGRect], items: [CGRect]? = nil, protected: [CGRect]? = nil,
+                    anchor: CGRect? = nil) -> ClassicLayout {
+            ClassicLayout(screen: screen, tray: anchor ?? tray, items: items ?? [a, b, right],
+                          protected: protected ?? [pin], windows: windows)
+        }
+        let parked: [CGRect] = [.zero, rect(-200), rect(1512), rect(965).offsetBy(dx: 0, dy: 90)]
+        let mixed = parked + [a, b, right]
+        let mixedLayout = layout(narrow, items: mixed + [rect(1300)])
+        check(!layout(narrow).canPresentUnplaced(excluding: line),
+              "An unknown slot to the right of the tray can belong to a frameless app")
+        check(layout(narrow, protected: [pin, clock]).canPresentUnplaced(excluding: line),
+              "The confirmed slim divider and known owners account for every slot")
+        check(!layout(narrow, protected: [pin, clock]).canPresentUnplaced(),
+              "A newly seen window is not automatically our divider")
+        check(!layout(narrow + [rect(1168, 18)], protected: [pin, clock]).canPresentUnplaced(excluding: line),
+              "A known first owner does not explain an unidentified slot farther right")
+        check(!layout(narrow, items: [a, b, right, right], protected: [pin, clock]).canPresentUnplaced(excluding: line),
+              "An ambiguous backing window cannot prove overflow")
+        check(mixedLayout.parkedIndices == [0, 1, 2, 3],
+              "A missed on-screen slot cannot be called parked")
+        check(mixedLayout.visibleIndices == [4, 5, 6],
+              "Return only uniquely corroborated items, preserving discovery order")
+        let shortTray = CGRect(x: tray.minX, y: 0, width: tray.width, height: 22)
+        let lower = CGRect(x: 840, y: 25, width: 22, height: 12)
+        let otherRow = layout([lower, shortTray], items: [lower], protected: [], anchor: shortTray)
+        check(otherRow.parkedIndices == [0] && otherRow.visibleIndices.isEmpty,
+              "A separate row below the actual tray is not a visible menu-bar slot")
+        check(layout(narrow, items: [a, a, b, right]).visibleIndices == [2, 3],
+              "Two AX owners at one slot cannot both be visible")
+        check(layout(prefix + suffix, items: mixed).preferredPosition == 423,
+              "Parked owner buttons do not veto placement for other verified buttons")
+        check(layout(narrow, items: mixed).foldable(before: line) == [4, 5],
+              "Only verified, currently visible items form the left group")
+        check(layout(narrow, items: [rect(825), a, b, right]).foldable(before: line) == [1, 2],
+              "An AX-only frame cannot qualify an item as visibly folded")
+        check(layout(narrow + [a, line, tray, right, pin]).foldable(before: line) == [0, 1],
+              "Exact duplicates represent one physical slot")
+        check(layout(narrow + [bar]).foldable(before: line) == [0, 1],
+              "Individually identifiable controls distinguish a display-wide background")
+        check(layout([bar, tray, line], protected: []).foldable(before: line).isEmpty,
+              "A host background cannot supply missing app slots")
+        check(layout(narrow + [rect(0, screen.width - 1)]).foldable(before: line).isEmpty,
+              "A nearly full-width window is still an unknown")
+        check(layout(narrow + [a.offsetBy(dx: 1, dy: 0)]).foldable(before: line).isEmpty,
+              "Never merge two different overlapping windows")
+        check(layout(narrow, items: [a, b, right, line]).foldable(before: line).isEmpty,
+              "A stale app at the proposed separator is ambiguous")
+        check(layout(narrow.filter { $0 != pin }).foldable(before: line).isEmpty,
+              "A protected frame alone cannot prove that its slot is present")
+        check(layout(narrow, protected: [.zero]).foldable(before: line).isEmpty,
+              "An unplaced protected control still vetoes expansion")
+        check(layout(narrow, protected: [pin, pin]).foldable(before: line).isEmpty,
+              "Two protected controls cannot share a single witness")
+        check(layout(narrow, protected: [pin.offsetBy(dx: 0, dy: 90)]).preferredPosition == nil,
+              "An off-row protected control has no safe automatic position")
+        check(layout(narrow, items: [a, b, right, rect(850)]).visibleIndices == [0, 1, 2],
+              "AX alone does not establish visibility")
+        for pad: CGFloat in [16, 18, 20] {
+            for padded in [rect(a.minX, a.width + pad), rect(a.minX - pad, a.width + pad)] {
+                let windows = [padded] + narrow.dropFirst()
+                check(layout(windows).foldable(before: line) == [0, 1],
+                      "A unique AX button may share either edge of its padded window")
+            }
+        }
+        check(layout([rect(a.minX, a.width + 21)] + narrow.dropFirst()).foldable(before: line).isEmpty,
+              "An excessively wide window is not evidence for a smaller button")
+        check(layout(narrow, items: [a.offsetBy(dx: 6, dy: 0), b, right]).foldable(before: line).isEmpty,
+              "An equal-width displacement is not one-sided padding")
+        let paddedTray = rect(tray.minX, tray.width + 20)
+        let paddedLine = rect(line.minX, line.width + 20)
+        let paddedMeter = rect(pin.minX, pin.width + 20)
+        let padded = layout(prefix + [paddedLine, paddedMeter, right, paddedTray, clock])
+        check(padded.foldable(before: line) == [0, 1] && padded.rightSlots(after: line.maxX) ==
+              [paddedMeter, right, paddedTray, clock], "Padded controls and the divider retain distinct slots")
+
+        let edge = line.maxX, wide = rect(edge - 3024, 3024)
+        let witnesses = layout(narrow + [clock, right, line]).rightSlots(after: edge)
+        check(witnesses == suffix, "Record one physical witness per right slot and omit the separator")
+        func verified(_ windows: [CGRect], divider: CGRect? = nil, targets: [CGRect]? = nil) -> Bool {
+            layout(windows).confirmsFold(rightEdge: edge, expandedDivider: divider ?? wide,
+                                        previouslyVisible: targets ?? prefix)
+        }
+        check(verified(suffix) && !layout(suffix).confirmsFold(rightEdge: edge),
+              "A missing spacer needs both real expansion and the lost group")
+        check(verified([rect(850, edge - 850)] + suffix), "A clamped spacer covers both previous targets")
+        check(verified([rect(0, edge + 8)] + suffix), "Allow right-side CG spacer padding")
+        check(!verified([rect(950, edge - 950)] + suffix), "A clamped spacer may not strand a target")
+        check(!verified(suffix, divider: line), "A slim AppKit divider is not an expansion")
+        check(!verified(suffix, divider: wide.offsetBy(dx: 150, dy: 0)), "A displaced edge is not an expansion")
+        check(!verified(suffix, targets: []), "No missing group means no proof of expansion")
+        check(!verified(suffix, targets: [rect(1310)]), "An unmatched right-hand frame is not a lost target")
+        check(!verified(suffix + [a]), "A previous target is still present")
+        check(!verified(suffix + [rect(840)]), "An unrecognized left slot remains")
+        check(!verified(suffix.filter { $0 != pin }), "The protected meter is missing")
+        check(!verified(suffix.filter { $0 != tray }), "The tray is missing")
+        check(!verified(suffix + [line]), "An unchanged slim divider is still reported")
+        let systemOnly = layout([bar, tray, clock], items: [.zero, .zero], protected: [])
+        check(systemOnly.confirmsFold(rightEdge: edge, expandedDivider: wide, previouslyVisible: prefix) &&
+              systemOnly.preservesRightSlots([tray, clock], from: edge, after: edge),
+              "A background may remain beside the tray and a separately verified system suffix")
+        check(!layout([bar, tray], items: [.zero], protected: []).confirmsFold(
+            rightEdge: edge, expandedDivider: wide, previouslyVisible: prefix),
+              "A tray alone does not establish that a full-width rectangle is a background")
+        check(layout(suffix + [right]).preservesRightSlots(witnesses, from: edge, after: edge),
+              "A duplicate does not disrupt a preserved suffix")
+        check(!layout([pin, right, tray, right]).preservesRightSlots(witnesses, from: edge, after: edge),
+              "A duplicate cannot replace a missing system control")
+        check(!layout([pin, right, tray, rect(1320)]).preservesRightSlots(witnesses, from: edge, after: edge),
+              "A new unrelated slot cannot compensate for a missing clock")
+        check(!layout(suffix + [clock.offsetBy(dx: -5, dy: 0)])
+              .preservesRightSlots(witnesses, from: edge, after: edge),
+              "A second overlapping window makes a right-hand witness ambiguous")
+
+        let shift: CGFloat = -34, enlarged = rect(tray.minX + shift, 56)
+        let newPin = pin.offsetBy(dx: shift, dy: 0), newRight = right.offsetBy(dx: shift, dy: 0)
+        let moved = [newPin, newRight, enlarged, clock]
+        let badged = layout(moved, items: [.zero, .zero, newRight], protected: [newPin], anchor: enlarged)
+        check(badged.preservesRightSlots(witnesses, from: edge, after: edge + shift),
+              "An unread badge widens the tray leftward without moving the clock")
+        check(layout(suffix).preservesRightSlots(moved, from: edge + shift, after: edge),
+              "Clearing the unread badge restores the prior positions")
+        check(!layout([newPin, newRight, enlarged, clock.offsetBy(dx: shift, dy: 0)],
+                      items: [newRight], protected: [newPin], anchor: enlarged)
+              .preservesRightSlots(witnesses, from: edge, after: edge + shift),
+              "Growing the tray cannot explain moving a control to its right")
+    }
+
     static func main() {
         var count = 0
         func check(_ condition: Bool, _ reason: String) {
@@ -147,6 +283,7 @@ enum ClassicLayoutTests {
         testRotation(check)
         testOffset(check)
         testTallMenuBar(check)
+        testLayeredMenuBar(check)
 
         for x: CGFloat in [0, -1728, 2560] {
             for y: CGFloat in [0, -1080, 720] {

@@ -120,7 +120,8 @@ flags=(-swift-version 5 -target "$target" -warnings-as-errors -parse-as-library
        -O -whole-module-optimization -module-cache-path "$CLANG_MODULE_CACHE_PATH")
 if (( classic_only )); then
     shared=(Sources/BarPolicy.swift Sources/BarInventory.swift Sources/BadgeTotal.swift Sources/DockBadges.swift
-            Sources/MenuItems.swift Sources/ClassicMenuItems.swift Sources/MenuAccess.swift)
+            Sources/MenuItems.swift Sources/ClassicMenuItems.swift Sources/MenuAccess.swift
+            Sources/StatusArtwork.swift Sources/ArtworkReader.swift)
 else
     xcrun clang -fobjc-arc -target "$target" -Wall -Wextra -Werror -O2 \
         -c Sources/MenuVisibility.m -o "$work/MenuVisibility.o"

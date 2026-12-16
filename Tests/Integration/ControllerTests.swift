@@ -265,10 +265,11 @@ private extension AppController {
         try await awaitController("Stable pair for live icons") {
             self.fixtureHidden(child, count: 2) && !self.refreshInFlight
         }
-        try requireController(!artwork.enabled && !drawer.isVisible, "Live icons must start disabled")
+        let wasEnabled = artwork.enabled
+        try requireController(wasEnabled && !drawer.isVisible, "Live icons should default on in the fresh QA profile")
         defer {
             drawer.close()
-            if artwork.enabled { toggleLiveIcons() }
+            if artwork.enabled != wasEnabled { toggleLiveIcons() }
             watchHiddenItems()
         }
         // Scope the normal entry point to the verified fixture. Restore the
@@ -279,6 +280,8 @@ private extension AppController {
             catalog = fixtureItems(child)
             tuckedExtras = []
             watchHiddenItems()
+            toggleLiveIcons()
+            try requireController(!artwork.enabled, "The live icon opt-out must take effect")
             toggleLiveIcons()
             showDrawer()
         }
@@ -305,7 +308,7 @@ private extension AppController {
             }
         }
         try checkNativeExclusions()
-        controllerLog("PASS controller live icon opt-in, color change and reset with a stable second button")
+        controllerLog("PASS controller live icon preference, color change and reset with a stable second button")
     }
 
     func checkFixtureRow(_ child: ControllerFixture) async throws {

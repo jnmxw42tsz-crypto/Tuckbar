@@ -507,8 +507,7 @@ private extension AppController {
         for index in retained.indices {
             nativeLog("INFO before \(retained[index].bundleID) \(before[index].category) action=\(before[index].action)")
         }
-        try nativeCheck(!artwork.enabled, "Unexpected live preference in a new suite")
-        toggleLiveIcons()
+        try nativeCheck(artwork.enabled, "Live icons should default on in a new suite")
         try await nativeSelection(toggle: false, pinned: false)
         try await verifyNativeBar(owners, baseline: initial, hidden: true, stage: "filtered")
         if ProcessInfo.processInfo.environment["TUCKBAR_CHECK_ISTAT_UPDATES"] == "1" {

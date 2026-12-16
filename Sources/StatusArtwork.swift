@@ -2,6 +2,34 @@ import AppKit
 import ImageIO
 import UniformTypeIdentifiers
 
+/// Accessibility can return a scalar or an indexed image. An empty array
+/// means the control has no image here. A failed or malformed read is nil.
+struct ArtworkPayload {
+    let bytes: Data?
+
+    init?(_ raw: AnyObject) {
+        let data: NSData
+        if let scalar = raw as? NSData {
+            data = scalar
+        } else if let values = raw as? NSArray {
+            if values.count == 0 { bytes = nil; return }
+            guard values.count == 1, let only = values.firstObject as? NSData else { return nil }
+            data = only
+        } else { return nil }
+        guard (1...StatusBitmap.maximumBytes).contains(data.length) else { return nil }
+        bytes = data as Data
+    }
+
+    /// Never choose between siblings. When both representations supply
+    /// pixels, the child's labels can describe the button only if they agree.
+    static func resolve<Child>(button: Self, imageChildren: [Child], read: (Child) -> Self?) -> Self? {
+        guard imageChildren.count <= 1 else { return nil }
+        guard let child = imageChildren.first else { return button }
+        guard let image = read(child), button.bytes == nil || image.bytes == button.bytes else { return nil }
+        return image
+    }
+}
+
 /// A colored status carries no numeric meaning. Only an explicit label on
 /// the image itself can attest to a number already drawn into its pixels.
 enum ArtworkMark: Equatable {
@@ -60,13 +88,15 @@ enum ArtworkMark: Equatable {
 /// Validated small raster only. Never ask AppKit to open arbitrary file types
 /// or keep a reference to the producing app's accessibility element here.
 struct StatusBitmap {
+    static let maximumBytes = 512 * 1024
     let pixels: CGImage
     let template: Bool
     let coloredDot: ArtworkMark?
+    fileprivate let neutralGlyph: Bool
     fileprivate let badgeFingerprint: Int?
 
     init?(_ bytes: Data, owner: String) {
-        guard !bytes.isEmpty, bytes.count <= 512 * 1024,
+        guard !bytes.isEmpty, bytes.count <= Self.maximumBytes,
               let source = CGImageSourceCreateWithData(bytes as CFData, nil),
               let type = CGImageSourceGetType(source) as String?,
               type == UTType.png.identifier || type == UTType.tiff.identifier,
@@ -87,7 +117,7 @@ struct StatusBitmap {
               let data = bitmap.data?.assumingMemoryBound(to: UInt8.self) else { return nil }
         defer { withExtendedLifetime(bitmap) {} }
         bitmap.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
-        var dark = true, light = true, clear = false, visible = false
+        var dark = true, light = true, clear = false, visible = false, grayscale = true
         var minX = w, maxX = -1, minY = h, maxY = -1, ink = 0, spot = 0, otherColor = 0
         let chat = owner == "com.openai.codex" || owner == "com.openai.chat"
         let weChat = owner == "com.tencent.xinWeChat"
@@ -100,6 +130,10 @@ struct StatusBitmap {
         }
         for offset in stride(from: 0, to: w * h * 4, by: 4) {
             let a = Int(data[offset + 3])
+            // Even a faint colored accent may already be the app's indicator.
+            if a > 0 && grayscale {
+                grayscale = data[offset] == data[offset + 1] && data[offset] == data[offset + 2]
+            }
             if a < 32 { clear = true; continue }
             let r = Int(data[offset]), g = Int(data[offset + 1]), b = Int(data[offset + 2])
             dark = dark && max(r, g, b) <= 4
@@ -120,6 +154,7 @@ struct StatusBitmap {
         guard visible else { return nil }
         self.pixels = image
         self.template = clear && (dark || light)
+        self.neutralGlyph = clear && grayscale
         if BadgeTotal.eligible(owner) {
             // Compare decoded pixels, so a new PNG header alone cannot prove
             // that a new number was drawn. Hasher is randomized per process.
@@ -177,11 +212,18 @@ struct StatusBitmap {
 struct StatusArtwork {
     let image: NSImage?
     let mark: ArtworkMark?
+    private let neutralGlyph: Bool
 
-    /// An explicit color label can supplement a plain monochrome glyph.
-    /// A full-color frame already includes the app's own status artwork.
+    init(image: NSImage?, mark: ArtworkMark?, neutralGlyph: Bool = false) {
+        self.image = image
+        self.mark = mark
+        self.neutralGlyph = neutralGlyph
+    }
+
+    /// A gray glyph can carry an explicit dot while retaining its original
+    /// shading. Only the original black or white templates get tinted.
     var needsDot: Bool {
-        (image == nil || image?.isTemplate == true) && (mark == .redDot || mark == .blueDot)
+        (image == nil || image?.isTemplate == true || neutralGlyph) && (mark == .redDot || mark == .blueDot)
     }
 }
 
@@ -213,7 +255,7 @@ struct ArtworkFrame {
     }
 
     @MainActor func presentation() -> StatusArtwork {
-        StatusArtwork(image: bitmap?.image(), mark: mark)
+        StatusArtwork(image: bitmap?.image(), mark: mark, neutralGlyph: bitmap?.neutralGlyph == true)
     }
 }
 

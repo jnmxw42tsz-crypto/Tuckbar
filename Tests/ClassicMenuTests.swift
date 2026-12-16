@@ -49,6 +49,27 @@ enum ClassicMenuTests {
         }
 
         check(ClassicMenu.accepts(role: kAXMenuBarItemRole, subrole: "AXMenuExtra"), "Standard extra")
+        // Local stand-ins for three distinct children of one owner. The
+        // identity check rejects a fourth handle belonging to another app.
+        func visible(_ first: AnyObject, _ last: AnyObject) -> Set<Int>? {
+            ClassicMenu.visibleChildren(first, last, among: [1, 2, 3]) { object in
+                guard let handle = object as? Int, handle != 4 else { return nil }
+                return handle
+            }
+        }
+        let shown = [1, 3] as NSArray, empty = NSArray()
+        check(visible(shown, [3, 1] as NSArray) == [1, 3], "Visible membership survives reordering")
+        check(visible(empty, empty) == [], "Two genuine empty arrays can identify overflow")
+        check(visible(shown, [1, 2] as NSArray) == nil, "Changed visible membership is uncertain")
+        check(visible(shown, empty) == nil, "A newly empty visible subset requires another reading")
+        check(visible(missing, missing) == nil, "Missing visibility is not proof of overflow")
+        check(visible(point, point) == nil, "Only actual arrays can describe visible children")
+        for invalid in [[1, 1], [1, 4], [1, 5], [1, 2, 3, 4]] {
+            let values = invalid as NSArray
+            check(visible(values, values) == nil, "Reject duplicate, foreign or unrelated visible handles")
+        }
+        let malformed = [point, missing] as NSArray
+        check(visible(malformed, malformed) == nil, "Malformed entries invalidate the entire subset")
         for var error in [AXError.attributeUnsupported, .noValue, .cannotComplete, .invalidUIElement] {
             let optional = AXValueCreate(.axError, &error)!
             let expected = error == .attributeUnsupported || error == .noValue
@@ -56,6 +77,8 @@ enum ClassicMenuTests {
                   "Differentiate unsupported metadata from a failed identity read")
             check((ClassicMenu.children(optional)?.isEmpty == true) == (error == .noValue),
                   "An explicitly empty extras bar differs from an interrupted read")
+            check(visible(optional, empty) == nil && visible(empty, optional) == nil,
+                  "Neither visibility read can turn an AX error into an empty subset")
         }
         check(ClassicMenu.children(NSArray())?.isEmpty == true, "An empty extras bar is complete")
         check(ClassicMenu.children(Array(repeating: point, count: 65) as NSArray) == nil,
@@ -99,6 +122,11 @@ enum ClassicMenuTests {
 
         // Construct a local reference for the test process. No AX read is needed.
         let origin = ClassicMenuOrigin(application: .current, uniqueIdentifier: true)
+        check(origin.visibleInExtrasBar == nil, "A direct action lookup has no visibility evidence")
+        for value in [true, false] {
+            let observed = ClassicMenuOrigin(application: .current, uniqueIdentifier: true, visibleInExtrasBar: value)
+            check(observed.visibleInExtrasBar == value, "Keep explicit owner visibility distinct from unknown")
+        }
         func button(_ rect: CGRect) -> MenuItemRef {
             .classicButton(AXUIElementCreateApplication(getpid()), origin: origin, id: "example.status",
                            slot: 0, frame: rect, identifier: "primary", detail: "")
@@ -108,7 +136,7 @@ enum ClassicMenuTests {
         check(folded.complete && folded.completeExceptForUnplacedItems, "Offscreen frames remain valid")
         folded.items = [button(.zero)]
         check(!folded.complete && folded.completeExceptForUnplacedItems && folded.unresolved.isEmpty,
-              "A verified unplaced item may confirm an existing fold but cannot start one")
+              "An unplaced item may coexist with a separately verified group of visible buttons")
         var stopped = folded
         stopped.interrupted = true
         check(!stopped.complete && !stopped.completeExceptForUnplacedItems,

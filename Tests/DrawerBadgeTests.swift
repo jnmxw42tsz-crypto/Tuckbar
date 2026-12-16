@@ -6,6 +6,7 @@ struct MenuItemRef { let bundleID: String }
 struct DrawerEntry {
     let item: MenuItemRef
     let icon: NSImage
+    let isApplicationIcon: Bool
     let title: String
     let ordinal: Int?
 }
@@ -16,17 +17,91 @@ enum DrawerBadgeTests {
     @MainActor static func main() {
         _ = NSApplication.shared
         let drawer = Drawer()
+        drawer.checkIconGeometry()
         drawer.checkBadges()
         drawer.checkStatusSequence()
     }
 }
 
 private extension Drawer {
+    func checkIconGeometry() {
+        func image(_ width: Int, _ height: Int, template: Bool = false) -> NSImage {
+            let size = NSSize(width: width, height: height)
+            let image = NSImage(size: size, flipped: false) { rect in
+                NSColor.systemBlue.setFill()
+                rect.fill()
+                return true
+            }
+            image.isTemplate = template
+            return image
+        }
+        let mask = image(18, 18, template: true), color = image(36, 36)
+        let marks = [mask, color, image(44, 22), image(22, 44), image(256, 256)]
+        let entries = marks.enumerated().map { i, mark in
+            DrawerEntry(item: MenuItemRef(bundleID: i == 4 ? BadgeState.weChat : "example.\(i)"),
+                        icon: mark, isApplicationIcon: i == 4, title: "Mark \(i)", ordinal: nil)
+        }
+        panel.contentView = makeContent(entries, widthLimit: 500, open: { _, _ in preconditionFailure() },
+                                        options: { _ in preconditionFailure() })
+        let views = buttons.map { $0.subviews.compactMap { $0 as? NSImageView }.first! }
+        let symbol = CGRect(x: 7, y: 8, width: 22, height: 20)
+        let tile = CGRect(x: 5, y: 5, width: 26, height: 26)
+        precondition(views.prefix(4).allSatisfy { $0.frame == symbol })
+        precondition(views[4].frame == tile && views[5].frame == CGRect(x: 10, y: 10, width: 16, height: 16))
+        precondition(buttons.allSatisfy { $0.bounds.size == NSSize(width: 36, height: 36) })
+        precondition(views.allSatisfy { $0.imageScaling == .scaleProportionallyUpOrDown })
+
+        // Draw the actual image cells into memory. Full-bleed test targets
+        // reveal clipping, stretching, or enlargement at either backing scale.
+        @MainActor func verifyInk(_ index: Int, width: Int, height: Int) {
+            let view = views[index]
+            for scale in 1...2 {
+                let side = 36 * scale
+                let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: side, pixelsHigh: side,
+                                              bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                                              colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+                bitmap.size = buttons[index].bounds.size
+                NSGraphicsContext.saveGraphicsState()
+                NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: bitmap)!
+                NSGraphicsContext.current?.cgContext.clear(buttons[index].bounds)
+                view.cell?.draw(withFrame: view.frame, in: buttons[index])
+                NSGraphicsContext.restoreGraphicsState()
+                var ink = CGRect.null
+                for y in 0..<side {
+                    for x in 0..<side where bitmap.colorAt(x: x, y: y)!.alphaComponent > 0.5 {
+                        ink = ink.union(CGRect(x: x, y: y, width: 1, height: 1))
+                    }
+                }
+                precondition(abs(ink.width - CGFloat(width * scale)) <= 1 &&
+                             abs(ink.height - CGFloat(height * scale)) <= 1, "Unexpected mark \(index) at \(scale)×: \(ink)")
+                precondition(ink.minX > 0 && ink.minY > 0 && ink.maxX < CGFloat(side) && ink.maxY < CGFloat(side))
+            }
+        }
+        verifyInk(0, width: 20, height: 20)
+        verifyInk(1, width: 20, height: 20)
+        verifyInk(2, width: 22, height: 11)
+        verifyInk(3, width: 10, height: 20)
+        verifyInk(4, width: 26, height: 26)
+        updateArtwork(.init(image: color, mark: .blueDot), at: 0)
+        precondition(views[0].frame == symbol && views[0].contentTintColor == nil)
+        updateArtwork(nil, at: 0)
+        precondition(views[0].frame == symbol && views[0].contentTintColor == .labelColor)
+        updateArtwork(.init(image: color, mark: nil), at: 4)
+        precondition(views[4].frame == symbol)
+        updateBadges([BadgeState.weChat: "99+"])
+        precondition(views[4].frame == tile.offsetBy(dx: -2, dy: 3))
+        verifyInk(4, width: 26, height: 26)
+        updateBadges([:])
+        precondition(views[4].frame == tile && !isVisible && globalMonitor == nil && localMonitor == nil)
+        close()
+        print("Drawer icon geometry passed at 1× and 2×.")
+    }
+
     func checkStatusSequence() {
         let chat = "com.openai.codex", weChat = BadgeState.weChat
         let entries = [chat, chat, weChat, weChat].enumerated().map { index, id in
             DrawerEntry(item: MenuItemRef(bundleID: id), icon: NSImage(size: NSSize(width: 18, height: 18)),
-                        title: "Button \(index)", ordinal: index % 2 + 1)
+                        isApplicationIcon: false, title: "Button \(index)", ordinal: index % 2 + 1)
         }
         var state = LaunchBadgeState<Int>()
         var delivered = [Int: NSImage]()
@@ -158,7 +233,7 @@ private extension Drawer {
         let weChat = "com.tencent.xinWeChat", codex = "com.openai.codex", chat = "com.openai.chat"
         let entries = [codex, weChat, chat, weChat].enumerated().map { index, id in
             DrawerEntry(item: MenuItemRef(bundleID: id), icon: NSImage(size: NSSize(width: 18, height: 18)),
-                        title: "Item \(index)", ordinal: id == weChat ? (index == 1 ? 1 : 2) : nil)
+                        isApplicationIcon: false, title: "Item \(index)", ordinal: id == weChat ? (index == 1 ? 1 : 2) : nil)
         }
         panel.contentView = makeContent(entries, widthLimit: 500, open: { _, _ in preconditionFailure() },
                                         options: { _ in preconditionFailure() })
@@ -270,7 +345,7 @@ private extension Drawer {
         didClearCount = nil
         let tall = entries + (0..<14).map {
             DrawerEntry(item: MenuItemRef(bundleID: "example.\($0)"), icon: picture,
-                        title: "Test \($0)", ordinal: nil)
+                        isApplicationIcon: false, title: "Test \($0)", ordinal: nil)
         }
         var opened: [(String, Bool)] = []
         panel.contentView = makeContent(tall, widthLimit: 220, open: { opened.append(($0.bundleID, $1)) },

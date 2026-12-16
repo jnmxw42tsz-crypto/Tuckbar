@@ -26,17 +26,55 @@ final class ClassicBar: NSObject {
     private var changed = false
     private var cursor = 0
     private var catalog: [MenuItemRef] = []
-    private var folded: [MenuItemRef] = []
-    private var edge: CGFloat?
+    private struct Witness {
+        let item: MenuItemRef
+        let tray: CGRect
+        func remains(in layout: ClassicLayout) -> Bool {
+            let shift = item.frame.midX < tray.midX ? layout.tray.minX - tray.minX : 0
+            return layout.hasVisibleSlot(at: item.frame) ||
+                layout.hasVisibleSlot(at: item.frame.offsetBy(dx: shift, dy: 0))
+        }
+    }
+    private var witnessed: [Witness] = []
+    private var initialRight: [CGRect] = []
+    private var originalOverflow: [MenuItemRef] = []
+    private struct Fold {
+        let targets: [MenuItemRef]
+        let parked: [MenuItemRef]
+        let inventory: [MenuItemRef]
+        let edge: CGFloat
+        let tray: CGRect
+        let right: [CGRect]
+        let protectedCount: Int
+    }
+    private var fold: Fold?
+    private var positionCorrection = 0
+    private var expectedEdge: CGFloat?
+    private var settlingSince: TimeInterval?
+    private var surveyedNewButton = false
+    private var usedManualPosition = false
     private var proposal: [MenuItemRef] = []
     private var retries = ClassicRetry()
     private var triedSavedOffset = false
     private var adjustOnResume = false
     private var startTime: TimeInterval = 0
-    private var protectedCount = 0
-    private var rightCount = 0
+    enum Placement: String {
+        case checking, empty, overflow, incomplete, unavailable, blocked, misplaced, unverified, verified, mirror
+    }
+    private(set) var placement = Placement.checking
     private(set) var foldedCount = 0
+    private(set) var parkedCount = 0
+    private(set) var matchedCount = 0
     var isAdjusting: Bool { adjustOnResume && !active }
+    // Opening the drawer suspends discovery. Queue early clicks until the
+    // first safe result so they cannot prevent the verification they need.
+    var isDrawerSafe: Bool { active && (!allowDivider || placement != .checking) }
+
+    /// A user-initiated support copy contains no app names, IDs, labels,
+    /// messages, coordinates, notification counts or persistent identifiers.
+    var diagnostic: String {
+        "placement=\(placement.rawValue) matched=\(matchedCount) parked=\(parkedCount) hidden=\(foldedCount)"
+    }
 
     init(mode: BarMode, tray: NSStatusItem, defaults: UserDefaults, canUpdate: @escaping () -> Bool,
          publish: @escaping ([MenuItemRef], [MenuItemRef]) -> Void, lostAccess: @escaping () -> Void) {
@@ -59,7 +97,10 @@ final class ClassicBar: NSObject {
         triedSavedOffset = adjusting
         self.pins = pins
         active = true
+        placement = allowDivider ? .checking : .mirror
+        usedManualPosition = adjusting
         startTime = ProcessInfo.processInfo.systemUptime
+        if adjusting { settlingSince = startTime }
         schedule(after: 0.18)
     }
 
@@ -69,8 +110,15 @@ final class ClassicBar: NSObject {
         pending = nil
         reading = false
         active = false
+        placement = .checking
+        parkedCount = 0
+        matchedCount = 0
+        positionCorrection = 0
         changed = false
         catalog = []
+        witnessed = []
+        originalOverflow = []
+        surveyedNewButton = false
         retries = ClassicRetry()
         triedSavedOffset = false
         adjustOnResume = false
@@ -99,7 +147,7 @@ final class ClassicBar: NSObject {
         guard active else { return }
         // An owner change can also remove the obstacle which exhausted
         // placement retries. A periodic scan alone must not restart them.
-        if retries.exhausted { retries = ClassicRetry() }
+        if retries.exhausted { retries = ClassicRetry(); positionCorrection = 0 }
         if protectNewOwner {
             token &+= 1
             pending?.cancel()
@@ -107,6 +155,8 @@ final class ClassicBar: NSObject {
             reading = false
             changed = false
             releaseDivider(remove: true)
+            positionCorrection = 0
+            placement = allowDivider ? .checking : .mirror
             retries = ClassicRetry()
         }
         if reading {
@@ -114,6 +164,11 @@ final class ClassicBar: NSObject {
         } else {
             schedule(after: 0.4)
         }
+    }
+
+    func drawerClosed() {
+        // Do not reset an exhausted placement budget on every user click.
+        if active && !reading { schedule(after: 0.45) }
     }
 
     private func schedule(after delay: TimeInterval) {
@@ -158,7 +213,7 @@ final class ClassicBar: NSObject {
         let ordered = ClassicLayout.rotated(apps, cursor: &cursor) {
             self.pins.keepsVisible($0.bundleIdentifier ?? "") || known.contains($0.processIdentifier)
         }
-        let needWindows = allowDivider && retries.permitsAttempt()
+        let needWindows = allowDivider
         MenuAccess.read({
             let result = MenuItems.classicSnapshot(applications: ordered)
             return (result, needWindows ? Self.windowRects() : [])
@@ -179,6 +234,8 @@ final class ClassicBar: NSObject {
 
     /// Only the level and rectangles of occupied status slots are examined.
     nonisolated private static func windowRects() -> [CGRect] {
+        // Tahoe may omit the wide separator itself. Never mix parked or
+        // stale off-screen windows into the independent list of visible slots.
         guard let values = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
                                                        kCGNullWindowID) as? [[String: Any]] else { return [] }
         let level = Int(CGWindowLevelForKey(.statusWindow))
@@ -191,24 +248,32 @@ final class ClassicBar: NSObject {
 
     private func frame(_ item: NSStatusItem?, top: CGFloat) -> CGRect? {
         guard let item, item.isVisible, let button = item.button, let window = button.window else { return nil }
-        let rect = window.convertToScreen(button.convert(button.bounds, to: nil))
+        // A padded status window can be wider than its button content.
+        let rect = window.frame
         guard rect.size.width > 0, rect.size.height > 0, !rect.isInfinite, top.isFinite,
               rect.minX.isFinite, rect.maxX.isFinite, rect.minY.isFinite, rect.maxY.isFinite else { return nil }
         return CGRect(x: rect.minX, y: top - rect.maxY, width: rect.width, height: rect.height)
     }
 
+    /// Match the original AX handle and owner, never an icon's ordinal,
+    /// label, approximate position or an unverified identifier replacement.
+    private func current(_ previous: [MenuItemRef], in items: [MenuItemRef]) -> [MenuItemRef] {
+        previous.compactMap { old in
+            let found = items.filter { old.bundleID == $0.bundleID && old.sameElement(as: $0) }
+            guard found.count == 1, let item = found.first,
+                  item.classic?.isCurrent(pid: item.pid, id: item.bundleID) == true else { return nil }
+            return item
+        }
+    }
+
     private func update(_ snapshot: ClassicMenuSnapshot, windows: [CGRect], changed: Bool) {
         let old = catalog.filter { $0.classic?.isCurrent(pid: $0.pid, id: $0.bundleID) == true }
         let unanswered = snapshot.unanswered.union(snapshot.unresolved)
-        let reliable = snapshot.complete || (edge != nil && snapshot.completeExceptForUnplacedItems &&
-            snapshot.items.allSatisfy { item in
-                !item.frame.isEmpty || folded.contains { $0.sameElement(as: item) }
-            })
-        let incomplete = !reliable || old.contains { unanswered.contains($0.pid) }
+        let incomplete = !snapshot.completeExceptForUnplacedItems || old.contains { unanswered.contains($0.pid) }
         catalog = snapshot.items
         if incomplete {
-            // One slow process must not erase the rest of the row. Classic
-            // clicks always revalidate the live owner before doing anything.
+            // Keep prior buttons for a slow owner in the inventory. A missing
+            // response must never authorize a new fold or a duplicate button.
             let replaced = Set(catalog.map(\.pid))
             catalog += old.filter {
                 !replaced.contains($0.pid) && (snapshot.interrupted || unanswered.contains($0.pid))
@@ -216,71 +281,176 @@ final class ClassicBar: NSObject {
         }
         let candidates = catalog.filter { !pins.keepsVisible($0.bundleID) }
         let pinned = catalog.filter { pins.keepsVisible($0.bundleID) }.map(\.frame)
-        var row = candidates
+        var row = [MenuItemRef]()
         var delay: TimeInterval = incomplete ? 3 : 6
         defer {
             publish(catalog, row)
             schedule(after: delay)
         }
-        guard allowDivider, retries.permitsAttempt() else { return }
-        guard !candidates.isEmpty, !incomplete, !windows.isEmpty, let screen = NSScreen.screens.first,
-              let trayRect = frame(tray, top: screen.frame.maxY),
-              let width = ClassicLayout.length(for: NSScreen.screens.map({ $0.frame.width })) else {
-            if edge != nil { fallBack() }
-            else if divider != nil { releaseDivider(remove: true) }
+        guard allowDivider else { placement = .mirror; row = candidates; return }
+        guard let screen = NSScreen.screens.first else {
+            releaseDivider(remove: true)
+            placement = .unavailable
+            parkedCount = 0
+            matchedCount = 0
             return
         }
-        let layout = ClassicLayout(screen: CGRect(origin: .zero, size: screen.frame.size), tray: trayRect,
-                                   items: candidates.map(\.frame), protected: snapshot.blocked + pinned,
-                                   windows: windows)
-        if edge != nil {
-            // A missing button, a newly protected item or a rejected spacer
-            // immediately releases the originals instead of stranding them.
-            guard let dividerFrame = frame(divider, top: screen.frame.maxY),
-                  dividerFrame.width > 100 else { fallBack(); return }
-            let currentEdge = dividerFrame.maxX
-            let nowHidden = candidates.filter { !layout.isOnRight($0.frame, of: currentEdge) }
-            let survived = folded.allSatisfy { old in
-                old.classic?.application.isTerminated == true ||
-                nowHidden.contains(where: { old.sameElement(as: $0) })
+        let bounds = CGRect(origin: .zero, size: screen.frame.size)
+        let trayFrame = frame(tray, top: screen.frame.maxY)
+        let layout = ClassicLayout(screen: bounds, tray: trayFrame ?? .zero, items: candidates.map(\.frame),
+                                   protected: snapshot.blocked + pinned, windows: windows)
+        let usableBar = trayFrame.map(layout.hasVisibleSlot(at:)) ?? false
+        // On the narrow bar, rule out every unidentified slot before
+        // treating a missing position as overflow. Once expanded, keep
+        // only identities already verified by the narrow survey below.
+        let accountedFor = fold == nil && candidates.contains { $0.frame.isEmpty } &&
+            layout.canPresentUnplaced(excluding: frame(divider, top: screen.frame.maxY))
+        let parked = layout.parkedIndices.compactMap { index -> MenuItemRef? in
+            let item = candidates[index]
+            if item.frame.isEmpty {
+                // A missing AX frame can also be a transient read failure.
+                // Do not mirror a recently visible button if its slot remains.
+                let visible = item.classic?.visibleInExtrasBar
+                if visible == true { return nil }
+                if !usableBar && !originalOverflow.contains(where: { $0.sameElement(as: item) }) { return nil }
+                if let before = witnessed.first(where: { $0.item.sameElement(as: item) }),
+                   !usableBar || before.remains(in: layout) { return nil }
+                if visible == nil && !accountedFor {
+                    guard let fold, fold.parked.contains(where: {
+                        $0.sameElement(as: item) && $0.classic?.visibleInExtrasBar == nil
+                    }) else { return nil }
+                }
             }
-            guard !nowHidden.isEmpty, survived, layout.confirmsFold(rightEdge: currentEdge),
-                  layout.visibleProtectedCount >= protectedCount,
-                  layout.rightSlotCount(after: currentEdge) >= rightCount else {
-                fallBack()
+            return item
+        }
+        // Even the slim separator may displace a button on a crowded bar.
+        // Until a fold is confirmed, only carry forward overflow that already
+        // existed before insertion. Removing the divider restores the rest.
+        let visible = layout.visibleIndices
+        if divider == nil {
+            originalOverflow = parked
+            let seen = usableBar ? visible.map { Witness(item: candidates[$0], tray: layout.tray) } : []
+            witnessed = seen + witnessed.filter { prior in
+                candidates.contains { $0.frame.isEmpty && $0.sameElement(as: prior.item) } &&
+                    (!usableBar || prior.remains(in: layout))
+            }
+        }
+        row = current(originalOverflow, in: parked)
+        parkedCount = row.count
+        if fold == nil { matchedCount = visible.count }
+        guard !candidates.isEmpty, !incomplete, usableBar, let trayRect = trayFrame,
+              let width = ClassicLayout.length(for: NSScreen.screens.map({ $0.frame.width })) else {
+            let reason: Placement = incomplete ? .incomplete : candidates.isEmpty ? .empty : .unavailable
+            if fold != nil { fallBack(reason) }
+            else { releaseDivider(remove: true); placement = reason }
+            return
+        }
+        guard retries.permitsAttempt() else {
+            if placement == .checking { placement = .unverified }
+            return
+        }
+        if let fold {
+            let targets = current(fold.targets, in: candidates)
+            // A running app can add an extra without a workspace launch.
+            // Survey the narrow bar again before claiming or stranding it.
+            let unaccounted = candidates.contains { item in
+                !fold.inventory.contains { $0.bundleID == item.bundleID && $0.sameElement(as: item) } &&
+                    !layout.isOnRight(item.frame, of: fold.edge + trayRect.minX - fold.tray.minX)
+            }
+            if unaccounted {
+                // Avoid an endless loop if the owner recreates its button
+                // after every expansion. A genuinely new sibling gets a
+                // fresh survey, while repeated churn has a bounded budget.
+                if surveyedNewButton { fallBack(.unverified) }
+                else {
+                    surveyedNewButton = true
+                    releaseDivider(remove: true)
+                    placement = .checking
+                }
+                delay = 0.45
                 return
             }
-            edge = currentEdge
+            guard let wide = frame(divider, top: screen.frame.maxY), wide.width > 100,
+                  targets.count == fold.targets.count,
+                  !visible.contains(where: { index in targets.contains { $0.sameElement(as: candidates[index]) } })
+            else { fallBack(.unverified); return }
+
+            // On some hosts the proxy adopts the wide length but keeps the
+            // old slim origin. A right edge beyond the display is impossible.
+            // Re-anchor only that case, using the measured pre-fold edge plus
+            // any change in tray width. Independent slot checks still apply.
+            let shift = trayRect.minX - fold.tray.minX
+            let edge = fold.edge + shift
+            let expanded = wide.maxX > bounds.maxX + 1
+                ? CGRect(x: edge - wide.width, y: wide.minY, width: wide.width, height: wide.height)
+                : wide
+            guard layout.confirmsFold(rightEdge: edge, expandedDivider: expanded,
+                                       previouslyVisible: fold.targets.map { $0.frame.offsetBy(dx: shift, dy: 0) }),
+                  layout.visibleProtectedCount >= fold.protectedCount,
+                  layout.preservesRightSlots(fold.right, from: fold.edge, after: edge) else {
+                fallBack(.unverified)
+                return
+            }
             verificationTimeout?.cancel()
             verificationTimeout = nil
+            if foldedCount > 0 { surveyedNewButton = false }
             retries.confirm()
-            folded = nowHidden
-            foldedCount = folded.count
-            row = folded
+            let overflow = current(fold.parked, in: parked)
+            foldedCount = targets.count + max(0, overflow.count - row.count)
+            placement = .verified
+            row = overflow + targets
             return
         }
-        guard !changed else { proposal = []; return }
+        if let since = settlingSince, ProcessInfo.processInfo.systemUptime - since > 7 {
+            fallBack(.misplaced)
+            return
+        }
+        guard !changed else {
+            proposal = []
+            placement = divider == nil ? .incomplete : .checking
+            delay = 0.45
+            return
+        }
         if divider == nil {
-            guard let automatic = layout.preferredPosition else { return }
+            guard let automatic = layout.preferredPosition else {
+                placement = row.count == candidates.count ? .overflow : .blocked
+                return
+            }
             let offset = defaults.integer(forKey: Self.manualKey)
-            let saved = !triedSavedOffset && (1..<10_000).contains(offset) && CGFloat(offset) < screen.frame.width
+            let saved = !triedSavedOffset && (1..<10_000).contains(offset) && CGFloat(offset) < bounds.width
             if saved { triedSavedOffset = true }
-            installDivider(position: saved ? offset : automatic)
+            usedManualPosition = saved
+            let boundary = bounds.maxX - CGFloat(automatic - 1)
+            expectedEdge = boundary
+            // The act of inserting a narrow separator can itself overflow a
+            // crowded display. Keep a pre-insertion witness for every slot
+            // at and beyond the first protected or unidentified control.
+            initialRight = layout.rightSlots(after: boundary)
+            let adjusted = max(1, min(Int(bounds.width) - 1, automatic + positionCorrection))
+            placement = .checking
+            installDivider(position: saved ? offset : adjusted)
             delay = 0.42
             return
         }
-        guard let line = frame(divider, top: screen.frame.maxY) else {
-            fallBack()
-            return
-        }
+        guard let line = frame(divider, top: screen.frame.maxY) else { fallBack(.misplaced); return }
         let indices = layout.foldable(before: line)
-        guard !indices.isEmpty else {
-            fallBack()
+        let suffixIntact = expectedEdge.map {
+            layout.preservesRightSlots(initialRight, from: $0, after: $0)
+        } ?? true
+        guard !indices.isEmpty, suffixIntact else {
+            // Preferred Position is only a hint. Use the measured error for
+            // the next bounded retry, never moving someone else's button.
+            if !usedManualPosition, let expectedEdge, line.width < 100, bounds.contains(line) {
+                let error = max(-80, min(80, line.maxX - expectedEdge))
+                positionCorrection = max(-120, min(120, positionCorrection + Int(error.rounded())))
+            }
+            fallBack(.misplaced)
             return
         }
         let group = indices.map { candidates[$0] }
-        // Require two matching settled reads, including one second of layout
-        // time after launch. Never collapse on an autosave hint alone.
+        placement = .checking
+        // Require two matching settled reads and at least one second of
+        // layout time after launch. Check the real slot order on both reads.
         guard group.count == proposal.count, zip(group, proposal).allSatisfy({
             $0.sameElement(as: $1)
         }), ProcessInfo.processInfo.systemUptime - startTime >= 1 else {
@@ -288,28 +458,32 @@ final class ClassicBar: NSObject {
             delay = 0.55
             return
         }
-        guard let divider, let button = divider.button else { fallBack(); return }
-        edge = line.maxX
-        protectedCount = layout.visibleProtectedCount
-        rightCount = layout.rightSlotCount(after: line.maxX)
-        folded = group
+        guard let divider, let button = divider.button else { fallBack(.misplaced); return }
+        fold = Fold(targets: group, parked: parked, inventory: candidates, edge: line.maxX, tray: trayRect,
+                    right: layout.rightSlots(after: line.maxX), protectedCount: layout.visibleProtectedCount)
         proposal = []
         button.title = ""
         button.isEnabled = false
         button.toolTip = nil
         divider.length = width
-        // A busy owner, an open drawer, or a held Command key can delay
-        // another scan. Never maintain an unverified spacer indefinitely.
+        // A busy owner or held Command key must not leave a tentative
+        // expansion in place. Invalidate any read made before rollback.
         let expected = token
         let deadline = DispatchWorkItem { [weak self] in
-            guard let self, self.token == expected, self.verificationTimeout != nil else { return }
-            self.fallBack()
+            guard let self, self.token == expected, let fold = self.fold,
+                  self.verificationTimeout != nil else { return }
+            self.token &+= 1
+            self.pending?.cancel()
+            self.pending = nil
+            self.reading = false
+            self.fallBack(.unverified)
+            let surviving = self.current(self.originalOverflow, in: fold.parked)
+            self.parkedCount = surviving.count
+            self.publish(self.catalog, surviving)
             self.schedule(after: 0.45)
         }
         verificationTimeout = deadline
         DispatchQueue.main.asyncAfter(deadline: .now() + 3.2, execute: deadline)
-        // The next scan has to confirm a real expanded spacer and the
-        // continued presence of every protected control and the tray.
         delay = 0.4
     }
 
@@ -320,6 +494,7 @@ final class ClassicBar: NSObject {
         item.autosaveName = Self.dividerName
         item.isVisible = true
         divider = item
+        settlingSince = ProcessInfo.processInfo.systemUptime
         showLine()
     }
 
@@ -334,14 +509,15 @@ final class ClassicBar: NSObject {
     }
 
     private func releaseDivider(remove: Bool) {
-        edge = nil
+        fold = nil
         proposal = []
-        folded = []
+        expectedEdge = nil
+        initialRight = []
+        settlingSince = nil
+        usedManualPosition = false
         foldedCount = 0
         verificationTimeout?.cancel()
         verificationTimeout = nil
-        protectedCount = 0
-        rightCount = 0
         guard let divider else { return }
         showLine()
         if remove {
@@ -350,8 +526,9 @@ final class ClassicBar: NSObject {
         }
     }
 
-    private func fallBack() {
+    private func fallBack(_ reason: Placement) {
         retries.failed()
         releaseDivider(remove: true)
+        placement = reason
     }
 }

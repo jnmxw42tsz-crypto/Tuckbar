@@ -102,6 +102,58 @@ private final class ClassicFixture {
         throw ClassicCheck.failed(reason)
     }
 
+    /// Inspect only the small synthetic image returned through the child's
+    /// own status button. No display pixels, user app or visibility API.
+    private func sample(_ item: MenuItemRef) async throws -> ArtworkFrame? {
+        let ticket = self.ticket
+        var finished = false
+        var frame: ArtworkFrame?
+        MenuAccess.read({
+            var extras: [pid_t: [MenuItemRef]] = [:]
+            return ArtworkReader.read(item, previous: nil, deadline: .now() + 0.8, ticket: ticket,
+                                      allowAlias: false, extras: &extras)
+        }) {
+            frame = $0
+            finished = true
+        }
+        try await wait("button artwork", seconds: 1.5) { finished }
+        return frame
+    }
+
+    private func testArtwork(_ item: MenuItemRef, owner app: NSRunningApplication) async throws {
+        for state in ["clear", "blue", "red", "clear", "duplicateImage", "restoreImage"] {
+            guard try owner().isEqual(app), clicks.isEmpty else { throw ClassicCheck.failed("Owner changed.") }
+            let replies = lines.count
+            try input.fileHandleForWriting.write(contentsOf: Data("\(state)\n".utf8))
+            try await wait("fixture image change", seconds: 1) {
+                self.lines.dropFirst(replies).contains("ok \(state)")
+            }
+            let frame = try await sample(item)
+            if state == "duplicateImage" {
+                guard frame == nil else { throw ClassicCheck.failed("Accepted ambiguous sibling images.") }
+                continue
+            }
+            guard let frame, let image = frame.bitmap?.pixels, frame.presentation().image != nil,
+                  image.width == 36, image.height == 36 else {
+                throw ClassicCheck.failed("No usable owner-provided image for \(state).")
+            }
+            let bitmap = NSBitmapImageRep(cgImage: image)
+            var red = 0, blue = 0
+            for x in 0..<image.width {
+                for y in 0..<image.height {
+                    guard let pixel = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB),
+                          pixel.alphaComponent > 0.8 else { continue }
+                    if pixel.redComponent > 0.8 && pixel.blueComponent < 0.2 { red += 1 }
+                    if pixel.blueComponent > 0.8 && pixel.redComponent < 0.2 { blue += 1 }
+                }
+            }
+            guard (red > 0) == (state == "red"), (blue > 0) == (state == "blue") else {
+                throw ClassicCheck.failed("Stale synthetic button image for \(state).")
+            }
+        }
+        print("PASS Live fixture artwork cleared, changed to blue and red, cleared again and rejected ambiguous images.")
+    }
+
     func exercise() async throws -> Bool {
         try await wait("startup", seconds: 4) { self.lines.contains("ready \(self.process.processIdentifier)") }
         let app = try owner()
@@ -117,6 +169,9 @@ private final class ClassicFixture {
             throw ClassicCheck.failed("The fixture did not publish its expected tree.")
         }
         let item = try await discover(app)
+        if ProcessInfo.processInfo.environment["TUCKBAR_CLASSIC_ARTWORK"] == "1" {
+            try await testArtwork(item, owner: app)
+        }
         guard try owner().isEqual(app), clicks.isEmpty, AXIsProcessTrusted() else {
             throw ClassicCheck.failed("The fixture changed before the action.")
         }

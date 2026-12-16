@@ -3,7 +3,7 @@
 set -euo pipefail
 umask 077
 unset CDPATH TUCKBAR_SIGN_ID TUCKBAR_NOTARY_PROFILE TEST_BAD_TEAM_ARCH TEST_STATUS TEST_BAD_TICKET
-unset TEST_OMIT_ARCH TEST_WRONG_MINIMUM_ARCH TEST_STRIP_EXECUTE
+unset TEST_OMIT_ARCH TEST_WRONG_MINIMUM_ARCH TEST_STRIP_EXECUTE TEST_CAPTURE_REFERENCE
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin
 cd "$(dirname "$0")/.."
 root=$PWD
@@ -37,6 +37,9 @@ mkdir -p "$contents/MacOS" "$contents/Resources"
 cp Resources/Info.plist "$contents"
 cp LICENSE "$contents/Resources/"
 echo 'int main(void) { return 0; }' > "$1/main.c"
+if [[ -n "${TEST_CAPTURE_REFERENCE:-}" ]]; then
+    echo 'const char *unexpected = "CGRequestScreenCaptureAccess";' >> "$1/main.c"
+fi
 minimum=$(plutil -extract LSMinimumSystemVersion raw Resources/Info.plist)
 slices=()
 for arch in arm64 x86_64; do
@@ -155,6 +158,7 @@ for arch in arm64 x86_64; do
     TEST_OMIT_ARCH=$arch reject 'Expected a universal executable' source "$tag"
     TEST_WRONG_MINIMUM_ARCH=$arch reject "Expected $arch deployment target MACOS $minimum" source "$tag"
 done
+TEST_CAPTURE_REFERENCE=1 reject 'Unexpected screen capture reference' source "$tag"
 accept source "$tag"
 reject 'Output already exists' source "$tag"
 mv "$output-source" "$work/first"

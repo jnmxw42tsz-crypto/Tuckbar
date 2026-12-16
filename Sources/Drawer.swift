@@ -102,12 +102,21 @@ private final class RowButton: NSButton {
     private var unread: UnreadBadge?
     private var statusDot: StatusDot?
     private let originalImage: NSImage
-    private let originalLength: CGFloat
+    private let originalSize: NSSize
+    // A colored frame and the corresponding template share the same fit.
+    // Wide marks get a little more room without enlarging square symbols.
+    private static let statusSize = NSSize(width: 22, height: 20)
 
-    init(image: NSImage, title: String, ordinal: Int? = nil, options: Bool = false) {
+    init(image: NSImage, title: String, ordinal: Int? = nil, isApplicationIcon: Bool = false, options: Bool = false) {
         originalTitle = title
         originalImage = image
-        originalLength = options ? 16 : (image.isTemplate ? 19 : 26)
+        if options {
+            originalSize = NSSize(width: 16, height: 16)
+        } else if isApplicationIcon {
+            originalSize = NSSize(width: 26, height: 26)
+        } else {
+            originalSize = Self.statusSize
+        }
         super.init(frame: CGRect(x: 0, y: 0, width: 36, height: 36))
         isBordered = false
         focusRingType = .none
@@ -122,8 +131,7 @@ private final class RowButton: NSButton {
         setAccessibilityLabel(title)
         target = self
         action = #selector(trigger)
-        let length = originalLength
-        icon.frame = CGRect(x: (36 - length) / 2, y: (36 - length) / 2, width: length, height: length)
+        placeIcon(originalSize)
         icon.image = image
         icon.contentTintColor = image.isTemplate ? .labelColor : nil
         icon.imageScaling = .scaleProportionallyUpOrDown
@@ -144,6 +152,12 @@ private final class RowButton: NSButton {
     }
 
     required init?(coder: NSCoder) { nil }
+
+    private func placeIcon(_ size: NSSize) {
+        let x = bounds.midX - size.width / 2 + (unread == nil ? 0 : -2)
+        let y = bounds.midY - size.height / 2 + (unread == nil ? 0 : 3)
+        icon.frame = CGRect(origin: CGPoint(x: x, y: y), size: size)
+    }
 
     func update(_ artwork: StatusArtwork?, count: String?) {
         let embedded = count != nil && artwork?.image != nil && artwork?.mark == count.map(ArtworkMark.embeddedCount)
@@ -193,10 +207,7 @@ private final class RowButton: NSButton {
             statusDot?.removeFromSuperview()
             statusDot = nil
         }
-        let length: CGFloat = picture === originalImage ? originalLength : (picture.isTemplate ? 19 : 24)
-        let inset = (bounds.width - length) / 2
-        icon.frame = CGRect(x: unread == nil ? inset : inset - 2, y: unread == nil ? inset : inset + 3,
-                            width: length, height: length)
+        placeIcon(visible?.image == nil ? originalSize : Self.statusSize)
         if toolTip != title {
             toolTip = title
             setAccessibilityLabel(title)
@@ -397,7 +408,8 @@ final class Drawer {
         scroll.horizontalScrollElasticity = .none
         let icons = NSView(frame: CGRect(x: 0, y: 0, width: max(0, itemWidth), height: 36))
         for (index, entry) in entries.enumerated() {
-            let button = RowButton(image: entry.icon, title: entry.title, ordinal: entry.ordinal)
+            let button = RowButton(image: entry.icon, title: entry.title, ordinal: entry.ordinal,
+                                   isApplicationIcon: entry.isApplicationIcon)
             owners.append(entry.item.bundleID)
             groupIndices[entry.item.bundleID, default: []].append(index)
             if badgeTargets[entry.item.bundleID] == nil { badgeTargets[entry.item.bundleID] = button }
