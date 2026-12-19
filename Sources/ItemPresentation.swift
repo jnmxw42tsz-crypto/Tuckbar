@@ -176,7 +176,8 @@ enum ItemPresentation {
             // The suffix identifies a group. Only its snapshot label suggests a symbol.
             let group = L("Control Center group", "控制中心分组")
             switch label.lowercased().replacingOccurrences(of: "×", with: "x") {
-            case "circle.grid.2x2", "four circles in a 2x2 grid", "four circles in a 2 by 2 grid", "2x2 网格中的四个圆圈":
+            case "circle.grid.2x2", "four circles in a 2x2 grid", "four circles in a 2 by 2 grid",
+                 "2x2 网格中的四个圆圈", "2x2网格中的四个圆圈":
                 symbol = "circle.grid.2x2"
                 name = group + L(" (four circles)", "（四个圆圈）")
             default:

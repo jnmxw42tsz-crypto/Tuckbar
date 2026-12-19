@@ -5,7 +5,8 @@ enum SetupPage {
     case permission
     case failure(String)
     case unsupported
-    case overview([NSImage], bartenderRunning: Bool, paused: Bool = false, compatibilityNote: String? = nil)
+    case overview([NSImage], bartenderRunning: Bool, paused: Bool = false,
+                  compatibilityNote: String? = nil, discovering: Bool = false)
 }
 
 private final class SetupPanel: NSWindow {
@@ -36,13 +37,18 @@ final class SetupWindow: NSObject, NSWindowDelegate {
     private let onAuthorize: () -> Void
     private let onRetry: () -> Void
     private let onQuit: () -> Void
+    private let onOptions: () -> Void
+    private let onOpenRow: () -> Void
 
     init(onCancel: @escaping () -> Void, onAuthorize: @escaping () -> Void,
-         onRetry: @escaping () -> Void, onQuit: @escaping () -> Void) {
+         onRetry: @escaping () -> Void, onQuit: @escaping () -> Void,
+         onOptions: @escaping () -> Void, onOpenRow: @escaping () -> Void) {
         self.onCancel = onCancel
         self.onAuthorize = onAuthorize
         self.onRetry = onRetry
         self.onQuit = onQuit
+        self.onOptions = onOptions
+        self.onOpenRow = onOpenRow
         super.init()
         window.title = "Tuckbar"
         window.titlebarAppearsTransparent = true
@@ -58,7 +64,8 @@ final class SetupWindow: NSObject, NSWindowDelegate {
         if case .overview = page { isOverview = true } else { isOverview = false }
         let host = NSHostingView(rootView: SetupContent(
             page: page, onCancel: { [weak self] in self?.cancel() },
-            onAuthorize: onAuthorize, onRetry: onRetry, onQuit: onQuit
+            onAuthorize: onAuthorize, onRetry: onRetry, onQuit: onQuit,
+            onOptions: onOptions, onOpenRow: onOpenRow
         ))
         let size = host.fittingSize
         if #available(macOS 13, *) { host.sizingOptions = [] }
@@ -107,6 +114,8 @@ private struct SetupContent: View {
     let onAuthorize: () -> Void
     let onRetry: () -> Void
     let onQuit: () -> Void
+    let onOptions: () -> Void
+    let onOpenRow: () -> Void
 
     private var permissionPath: String {
         let major = ProcessInfo.processInfo.operatingSystemVersion.majorVersion
@@ -146,25 +155,41 @@ private struct SetupContent: View {
                             ? L("Open System Settings", "打开系统设置") : L("Open System Preferences", "打开系统偏好设置"),
                             action: onAuthorize)
                 }
-            case let .overview(icons, bartenderRunning, paused, compatibilityNote):
+            case let .overview(icons, bartenderRunning, paused, compatibilityNote, discovering):
+                let canOpen = !paused && (discovering || !icons.isEmpty)
                 if paused {
                     heading(L("Automatic hiding is paused", "已暂停自动收起图标"),
-                            L("Click Tuckbar in the menu bar and choose “Resume Hiding”.",
-                              "点按菜单栏中的 Tuckbar，然后选择“恢复隐藏”。"))
+                            L("Choose Resume Hiding in Options to use the second row again.",
+                              "在“选项”中选择“恢复隐藏”即可再次使用第二排。"))
+                } else if discovering && icons.isEmpty {
+                    heading(L("Finding menu bar icons", "正在查找菜单栏图标"),
+                            L("Choose Open Row to show the icons as soon as they’re ready.",
+                              "点“打开第二排”，查找完成后会自动展开。"))
                 } else {
                     heading(L("Your menu bar icons", "自动收起菜单栏图标"),
                             icons.isEmpty
-                            ? L("The second row is empty. Right-click Tuckbar to check your menu bar options.",
-                                "目前第二排是空的。右击 Tuckbar 可以查看菜单栏选项。")
-                            : L("Click Tuckbar to open the row. Right-click for live icons or to keep selected apps in the menu bar.",
-                                "点按 Tuckbar 展开图标。右击可设置实时图标，\n或让选中的应用保留在顶栏。"))
+                            ? L("The second row is empty. Choose Organize Icons in Options to add apps.",
+                                "第二排暂时是空的。可在“选项”中选择“整理图标”来添加应用。")
+                            : L("Click the three dots above a tray in the menu bar, or open the second row here.",
+                                "点按顶栏里带三个点的托盘图标，\n或直接在这里打开第二排。"))
                     if !icons.isEmpty { TrayPreview(icons: icons) }
                 }
                 if let compatibilityNote { explanation(compatibilityNote) }
                 if bartenderRunning { BartenderNotice() }
-                HStack {
+                HStack(spacing: 8) {
                     quitButton
-                    Spacer()
+                    Spacer(minLength: 4)
+                    if canOpen {
+                        Button(action: onOptions) {
+                            Image(systemName: "slider.horizontal.3")
+                        }
+                        .accessibilityLabel(Text(L("Tuckbar options", "Tuckbar 选项")))
+                        .help(L("Tuckbar options", "Tuckbar 选项"))
+                        Button(L("Open Row", "打开第二排"), action: onOpenRow)
+                            .accessibilityIdentifier("TuckbarOpenRow")
+                    } else {
+                        Button(L("Options", "选项"), action: onOptions)
+                    }
                     primary(L("Done", "完成"), action: onCancel)
                 }
             case let .failure(details):

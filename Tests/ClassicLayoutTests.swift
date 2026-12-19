@@ -277,8 +277,14 @@ enum ClassicLayoutTests {
         }
         check(probes == 0, "Never load the private framework on the legacy path")
         check(BarMode.select(majorVersion: 27, hostSupported: host()) == .hosted, "Use the verified host")
+        check(BarMode.select(majorVersion: 27, hostSupported: false) == .mirror,
+              "A missing host on macOS 27 must not prevent startup")
         check(BarMode.select(majorVersion: 28, hostSupported: false) == .mirror, "Host missing, retain access")
-        check(probes == 1, "Probe once")
+        check(BarMode.select(majorVersion: 28, hostSupported: host()) == .mirror,
+              "Do not load an unverified host on a newer system")
+        check(BarMode.select(majorVersion: 29, hostSupported: host()) == .mirror,
+              "Future major versions must also skip private host discovery")
+        check(probes == 1, "Probe once only for the verified host version")
         testRetry(check)
         testRotation(check)
         testOffset(check)

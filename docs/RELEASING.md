@@ -1,19 +1,19 @@
 # Releasing Tuckbar
 
-Tuckbar 1.4.2 (build 8) is a **GitHub pre-release** with a universal app ZIP and its SHA-256 checksum. Both README files also link to the source archive for the same tag. The app uses an ad hoc signature and has no Developer ID signature or Apple notarization. Explain this in the release notes because macOS may block the download.
+Tuckbar 1.4.3 (build 14) is a **GitHub pre-release**. It includes Apple silicon and universal app ZIPs, a source ZIP from the tag and a separate SHA-256 file for each archive. The app uses an ad hoc signature and has no Developer ID signature or Apple notarization. Explain this in the release notes because macOS may block the download.
 
 ## Check the tag and source
 
 1. Review the files intended for publication, including the [MIT license](../LICENSE), artwork and test fixtures. Keep private test records and signing material out of the commit.
-2. Check the version and build in [Info.plist](../Resources/Info.plist). Keep the bundle identifier stable and increment the build number for a revised binary. The [build 7 desktop checks](COMPATIBILITY.md#tuckbar-142-build-7) apply only to that build.
-3. Tag the reviewed commit `v1.4.2`. Use a clean checkout of that tag on a Mac with Git and recent Xcode Command Line Tools. Keep published tags fixed.
+2. Check the version and build in [Info.plist](../Resources/Info.plist). Keep the bundle identifier stable and increment the build number for a revised binary. Keep [desktop checks](COMPATIBILITY.md#tuckbar-143-build-14) specific to the tested build.
+3. Tag the reviewed commit `v1.4.3`. Use a clean checkout of that tag on a Mac with Git and recent Xcode Command Line Tools. Keep published tags fixed.
 
 Run the following from the checkout root.
 
 ```sh
 (
   set -eu
-  tag=v1.4.2
+  tag=v1.4.3
   bash Tools/release.sh source "$tag"
   cd "build/releases/Tuckbar-$tag-source"
   shasum -a 256 -c "Tuckbar-$tag-source.zip.sha256"
@@ -23,39 +23,51 @@ Run the following from the checkout root.
 
 The [release script](../Tools/release.sh) checks the tag against the current commit, exports the source and runs the tests and build on the extracted files. It checks a temporary app archive and discards that app. Compare the recorded commit, version, build and deployment target with the candidate.
 
-## Package the ad hoc app
+## Package the ad hoc apps
 
-Use the verified source ZIP from the preceding step. Start from the same checkout root. The commands create a fresh output folder and leave the installed app untouched.
+Use the verified source ZIP from the preceding step. Start in the checkout root. The following commands create a fresh output directory and leave the installed app alone. Run them in Bash.
 
-```sh
+```bash
 (
-  set -eu
-  name=Tuckbar-v1.4.2
-  zip=Tuckbar-1.4.2-macOS-universal.zip
+  set -euo pipefail
+  name=Tuckbar-v1.4.3
   cd build/releases
   mkdir "$name-adhoc"
   ditto -x -k "$name-source/$name-source.zip" "$name-adhoc"
   cd "$name-adhoc/$name"
-  bash build.sh
-  ditto -c -k --norsrc --keepParent build/Tuckbar.app "../$zip"
-  ditto -x -k "../$zip" ../verify
-  diff -qr build/Tuckbar.app ../verify/Tuckbar.app
-  cmp LICENSE ../verify/Tuckbar.app/Contents/Resources/LICENSE
-  bash Tools/verify-universal.sh ../verify/Tuckbar.app
-  cd ..
-  shasum -a 256 "$zip" > "$zip.sha256"
-  shasum -a 256 -c "$zip.sha256"
+  for arch in arm64 universal
+  do
+    zip="Tuckbar-1.4.3-macOS-$arch.zip"
+    if [ "$arch" = arm64 ]; then
+      bash build.sh --arm64-only
+      app=build/arm64/Tuckbar.app
+    else
+      bash build.sh
+      app=build/Tuckbar.app
+    fi
+    ditto -c -k --norsrc --keepParent "$app" "../$zip"
+    ditto -x -k "../$zip" "../verify-$arch"
+    extracted="../verify-$arch/Tuckbar.app"
+    diff -qr "$app" "$extracted"
+    cmp LICENSE "$extracted/Contents/Resources/LICENSE"
+    if [ "$arch" = arm64 ]; then
+      bash Tools/verify-universal.sh "$extracted" --arm64-only
+    else
+      bash Tools/verify-universal.sh "$extracted"
+    fi
+    (cd .. && shasum -a 256 "$zip" > "$zip.sha256" && shasum -a 256 -c "$zip.sha256")
+  done
 )
 ```
 
-The [bundle check](../Tools/verify-universal.sh) verifies the signatures and deployment targets of both `arm64` and `x86_64` and checks for known screen capture references. The separate `binary` mode of the release script submits a Developer ID build to Apple. The ad hoc procedure above runs locally.
+The [bundle check](../Tools/verify-universal.sh) verifies signatures and deployment targets for the requested architectures and checks for known screen capture references. The ad hoc procedure runs locally. The separate `binary` mode of the release script submits a Developer ID build to Apple.
 
 ## Verify and publish
 
-- Run the [compatibility check](COMPATIBILITY.md#check-another-build) against the app extracted from the final ZIP. Repeat the affected desktop checks on that build. Record native and Rosetta results separately.
+- Run the [compatibility check](COMPATIBILITY.md#check-another-build) against the app extracted from the final ZIP. Repeat the affected desktop checks on that build. Record native results and any skipped checks. Rosetta is an optional developer check only on macOS 27 or earlier. Do not require a translated run for Apple silicon releases.
 - Test an upgrade with the previous version closed. Confirm the new copy opens, preferences survive and the original icons return on quit. If macOS requests access again, follow the [permission troubleshooting steps](../README.md#troubleshooting).
-- Create a GitHub pre-release for the reviewed tag. Attach only `Tuckbar-1.4.2-macOS-universal.zip` and `Tuckbar-1.4.2-macOS-universal.zip.sha256`. Describe the supported modes and any untested cases. Check both README files against the asset names and tag.
-- After publication, download both assets into a fresh folder and verify the checksum there. Compare the downloaded ZIP with the reviewed copy. Check the tag’s source archive separately. A successful checksum check leaves first launch from a browser download to be tested.
+- Create a GitHub pre-release for the reviewed tag. Attach `Tuckbar-1.4.3-macOS-arm64.zip`, `Tuckbar-1.4.3-macOS-universal.zip` and `Tuckbar-v1.4.3-source.zip` plus each matching `.sha256` file. Each checksum must use just the adjacent ZIP filename. Describe the supported modes and any untested cases. Check both README files against the asset names and tag.
+- After publication, download all six files into a fresh folder and verify the three checksums there. Compare the downloaded ZIPs with the reviewed copies and the source tree with the tag. A successful checksum check leaves first launch from a browser download to be tested.
 
 ## Compare two builds on one Mac
 
@@ -85,6 +97,7 @@ Only proceed when the maintainer has authorized distribution and submission to A
 **The next command uses the signing identity and uploads a signed ZIP to Apple.** Run it only on a trusted checkout after reviewing the tagged build scripts.
 
 ```sh
+tag=v1.4.3
 bash Tools/release.sh binary "$tag" --submit-to-apple
 ```
 

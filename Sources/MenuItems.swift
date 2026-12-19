@@ -73,10 +73,14 @@ struct MenuItemRef: DirectPressTarget {
     let detail: String
     let slot: Int
     let frame: CGRect
-    fileprivate let button: AXUIElement
+    let button: AXUIElement
     let identifier: String
     fileprivate let fromHit: Bool
     private(set) var classic: ClassicMenuOrigin?
+    // A PID can be recycled. Keep the process object and record a single
+    // hosted slot only when discovery saw a complete, live bar.
+    fileprivate(set) var originalOwner: NSRunningApplication?
+    fileprivate(set) var singleHosted = false
 
     static func classicButton(_ button: AXUIElement, origin: ClassicMenuOrigin, id: String,
                               slot: Int, frame: CGRect, identifier: String, detail: String) -> Self {
@@ -108,6 +112,7 @@ enum MenuItems {
         let pid: pid_t
         let frame: CGRect
         let placeholder: Bool
+        var group: AXUIElement?
     }
 
     private struct Bar {
@@ -185,7 +190,8 @@ enum MenuItems {
         let live = Set(buttons.map(\.element))
         let found = Dictionary(grouping: buttons, by: \.pid).mapValues(\.count)
         var capacity = counts
-        if !hasLiveBar(in: windows) {
+        let complete = hasLiveBar(in: windows)
+        if !complete {
             for assigned in slots.values {
                 for (pid, prior) in Dictionary(grouping: assigned.values, by: \.pid) {
                     capacity[pid] = max(capacity[pid] ?? 0, prior.count)
@@ -226,6 +232,10 @@ enum MenuItems {
                     current[id]?.removeValue(forKey: entry.element)
                     continue
                 }
+                guard ClassicMenu.optionalField(values[1], as: String.self) else {
+                    current[id]?.removeValue(forKey: entry.element)
+                    continue
+                }
                 identifier = (values[1] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 let labels = values.dropFirst(2).compactMap { ($0 as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) }
                 detail = String((labels.first { !$0.isEmpty && $0 != name } ?? "").prefix(100))
@@ -244,7 +254,8 @@ enum MenuItems {
             current[id]?[entry.element] = Slot(pid: entry.pid, number: slot, detail: detail, identifier: identifier)
             items.append(MenuItemRef(bundleID: id, pid: entry.pid, name: name, detail: detail, slot: slot,
                                      frame: entry.frame, button: entry.element, identifier: identifier,
-                                     fromHit: entry.placeholder))
+                                     fromHit: entry.placeholder, originalOwner: app,
+                                     singleHosted: complete && counts[entry.pid] == 1 && !entry.frame.isEmpty))
         }
         // Filtering can remove an entire bundle from the host. Retain its
         // identities only while the original process still owns that bundle.
@@ -580,8 +591,8 @@ enum MenuItems {
 
     // macOS 27 exposes one group per slot. Only a live window links that group
     // to the actual button. Other windows link to the owner's AXApplication.
-    private static func bars() -> [Bar] {
-        if let snapshot { return snapshot }
+    private static func bars(reuseSnapshot: Bool = true) -> [Bar] {
+        if reuseSnapshot, let snapshot { return snapshot }
         guard AXIsProcessTrusted(),
               let host = NSRunningApplication.runningApplications(withBundleIdentifier: agentID).first,
               let windows = elements(AXUIElementCreateApplication(host.processIdentifier), kAXWindowsAttribute)
@@ -622,7 +633,8 @@ enum MenuItems {
                     guard AXUIElementGetPid(child, &pid) == .success, pid > 0 else { bar.complete = false; continue }
                     let placeholder = CFEqual(child, AXUIElementCreateApplication(pid))
                     if links[pid] == nil || !placeholder {
-                        links[pid] = Hosted(element: child, pid: pid, frame: frame, placeholder: placeholder)
+                        links[pid] = Hosted(element: child, pid: pid, frame: frame,
+                                            placeholder: placeholder, group: group)
                     }
                 }
                 for item in links.values {
@@ -661,6 +673,23 @@ extension MenuItems {
     /// that owner's extras bar, never its ordinary menu bar or window contents.
     static func supplementaryItems(for owners: [pid_t: String], skipping known: Set<pid_t>,
                                    budget: TimeInterval = 0.45, requireComplete: Bool = false) -> [MenuItemRef] {
+        readExtras(for: owners, skipping: known, budget: budget, requireComplete: requireComplete, owner: candidate)
+    }
+
+    /// The organizer can explain why a live meter is locked. Only accept an
+    /// actual status button from the meter's extras bar. Never put these
+    /// handles in scan(), in a switch plan, or in the actionable drawer.
+    static func organizerMeters(for owners: [pid_t: String]) -> [MenuItemRef] {
+        readExtras(for: owners, skipping: [], budget: 0.3, requireComplete: false) { pid in
+            guard let app = NSRunningApplication(processIdentifier: pid), !app.isTerminated,
+                  let id = app.bundleIdentifier, BarPolicy.nativeMeter(id) else { return nil }
+            return app
+        }
+    }
+
+    private static func readExtras(for owners: [pid_t: String], skipping known: Set<pid_t>,
+                                   budget: TimeInterval, requireComplete: Bool,
+                                   owner: (pid_t) -> NSRunningApplication?) -> [MenuItemRef] {
         guard !owners.isEmpty, budget > 0, AXIsProcessTrusted() else { return [] }
         let deadline = ProcessInfo.processInfo.systemUptime + min(0.45, budget)
         func metadata(_ element: AXUIElement, _ keys: [String]) -> [AnyObject]? {
@@ -679,7 +708,7 @@ extension MenuItems {
         var result: [MenuItemRef] = []
         ownerLoop: for (pid, id) in owners where pid > 0 && !known.contains(pid) {
             guard ProcessInfo.processInfo.systemUptime < deadline else { break }
-            guard let app = candidate(pid), app.bundleIdentifier == id,
+            guard let app = owner(pid), app.bundleIdentifier == id,
                   let value = metadata(AXUIElementCreateApplication(pid), [kAXExtrasMenuBarAttribute])?.first,
                   let bar = ownedElement(value, by: pid),
                   let children = metadata(bar, [kAXChildrenAttribute])?.first as? [AnyObject],
@@ -702,10 +731,11 @@ extension MenuItems {
                     if requireComplete { continue ownerLoop }
                     continue
                 }
+                guard ClassicMenu.optionalField(fields[2], as: String.self) else { continue ownerLoop }
                 let identifier = (fields[2] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 batch.append(MenuItemRef(bundleID: id, pid: pid, name: app.localizedName ?? id, detail: "",
                                          slot: batch.count, frame: .zero, button: button,
-                                         identifier: identifier, fromHit: true))
+                                         identifier: identifier, fromHit: true, originalOwner: app))
             }
             if requireComplete {
                 // Removing a hidden sibling needs stronger evidence than
@@ -724,15 +754,15 @@ extension MenuItems {
 }
 
 extension MenuItems {
-    static func canIsolate(_ item: MenuItemRef) -> Bool {
-        guard item.classic == nil, MenuBarPins.canPin(item.bundleID), AXIsProcessTrusted() else { return false }
-        let buttons = supplementaryItems(for: [item.pid: item.bundleID], skipping: [],
-                                         budget: 0.28, requireComplete: true)
-        guard buttons.count == 1, let button = buttons.first else { return false }
-        // Hosted AXButtons and owner AXMenuExtras need not use the same handle.
-        // With a single extra, a missing identifier is safe for display only.
-        return button.sameElement(as: item) || button.identifier.isEmpty ||
-               item.identifier.isEmpty || button.identifier == item.identifier
+    /// Ignore inactive copies, but count their slots when checking for a
+    /// second icon. An action must never inherit the discovery snapshot.
+    static func originalHost(for item: MenuItemRef, keepingHidden hidden: Set<String>) -> OriginalHost? {
+        guard !hidden.contains(item.bundleID) else { return nil }
+        let windows = bars(reuseSnapshot: false)
+        guard hasLiveBar(in: windows), !conflicts(in: windows, with: item, hidden: hidden) else { return nil }
+        let live = windows.flatMap(\.buttons).filter { $0.pid == item.pid && !$0.placeholder }
+        guard live.count == 1, let button = live.first, let group = button.group else { return nil }
+        return OriginalHost(group: group, button: button.element, frame: button.frame)
     }
 
     static func temporaryConflict(for item: MenuItemRef, keepingHidden hidden: Set<String>) -> Bool {
@@ -755,7 +785,10 @@ extension MenuItems {
     /// rebuild the catalog or treat an inactive duplicate as a real slot.
     static func temporaryFrames(for item: MenuItemRef, keepingHidden hidden: Set<String>) -> [CGRect] {
         guard !hidden.contains(item.bundleID), AXIsProcessTrusted(),
-              let owner = candidate(item.pid), owner.bundleIdentifier == item.bundleID else { return [] }
+              let expected = item.originalOwner, !expected.isTerminated,
+              expected.processIdentifier == item.pid, expected.bundleIdentifier == item.bundleID,
+              let owner = candidate(item.pid), owner.bundleIdentifier == item.bundleID,
+              owner.isEqual(expected) else { return [] }
         let windows = bars()
         guard hasLiveBar(in: windows), !conflicts(in: windows, with: item, hidden: hidden) else { return [] }
         let buttons = windows.flatMap(\.buttons)
@@ -770,10 +803,12 @@ extension MenuItems {
             }
             guard let fields = read(button, [kAXRoleAttribute, kAXIdentifierAttribute], timeout: 0.09),
                   let role = fields[0] as? String, role == kAXButtonRole || role == kAXMenuBarItemRole else { continue }
+            guard ClassicMenu.optionalField(fields[1], as: String.self) else { continue }
             let id = (fields[1] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             // The host button and the app's AXMenuExtra can be distinct.
             // Both represent the sole slot of a single verified owner.
-            guard CFEqual(button, item.button) || item.identifier.isEmpty || id.isEmpty || id == item.identifier
+            guard OriginalAnchor.compatible(item.identifier, id),
+                  CFEqual(button, item.button) || item.identifier.isEmpty || id.isEmpty || id == item.identifier
             else { continue }
             result.append(entry.frame)
         }

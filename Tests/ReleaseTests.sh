@@ -152,6 +152,51 @@ snapshot
 reject 'Include Tools/verify-universal.sh' source "$tag"
 cp "$root/Tools/verify-universal.sh" Tools/
 snapshot
+
+# Exercise the actual verifier on signed Mach-O fixtures without starting
+# either slice. Opting into an arm64 build must not relax the release default.
+check_verifier() {
+    local expected=$1 reason=$2 status=0
+    shift 2
+    bash Tools/verify-universal.sh "$@" > "$work/verification" 2>&1 || status=$?
+    if [[ $status != "$expected" ]] || ! grep -Fq -- "$reason" "$work/verification"; then
+        cat "$work/verification" >&2
+        echo "Expected verifier status $expected mentioning '$reason' for $*, got $status." >&2
+        exit 1
+    fi
+}
+universal="$work/Universal app/Tuckbar.app"
+arm="$work/Arm app/Tuckbar.app"
+intel="$work/Intel app/Tuckbar.app"
+bash build.sh "${universal%/*}"
+TEST_OMIT_ARCH=x86_64 bash build.sh "${arm%/*}"
+TEST_OMIT_ARCH=arm64 bash build.sh "${intel%/*}"
+check_verifier 0 'arm64 x86_64' "$universal"
+check_verifier 0 'arm64' "$arm" --arm64-only
+check_verifier 1 'Expected a universal executable' "$arm"
+check_verifier 1 'Expected a universal executable' "$intel"
+check_verifier 1 'Expected an arm64-only executable' "$intel" --arm64-only
+check_verifier 1 'Expected an arm64-only executable' "$universal" --arm64-only
+check_verifier 64 'Usage'
+check_verifier 64 'Usage' ''
+check_verifier 64 'Usage' --arm64-only
+check_verifier 64 'Usage' --unknown
+check_verifier 64 'Usage' "$universal" --unknown
+check_verifier 64 'Usage' "$arm" --arm64-only --arm64-only
+
+# Local signing seals resources too. Catch a verifier that only checks CPU
+# type or bypasses the common signature and privacy checks for thin apps.
+echo 'changed after signing' >> "$arm/Contents/Resources/LICENSE"
+if bash Tools/verify-universal.sh "$arm" --arm64-only > "$work/verification" 2>&1; then
+    echo 'An arm64-only app with a modified sealed resource passed verification.' >&2
+    exit 1
+fi
+TEST_OMIT_ARCH=x86_64 TEST_WRONG_MINIMUM_ARCH=arm64 bash build.sh "$work/Wrong target"
+check_verifier 1 "Expected arm64 deployment target MACOS $minimum" "$work/Wrong target/Tuckbar.app" --arm64-only
+TEST_OMIT_ARCH=x86_64 TEST_CAPTURE_REFERENCE=1 bash build.sh "$work/Capture reference"
+check_verifier 1 'Unexpected screen capture reference' "$work/Capture reference/Tuckbar.app" --arm64-only
+echo 'Universal and arm64-only bundle checks passed without launching the fixtures.'
+
 mkdir -p build
 touch build/ignored
 for arch in arm64 x86_64; do

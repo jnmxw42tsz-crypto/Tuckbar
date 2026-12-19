@@ -1,6 +1,8 @@
 # Tuckbar compatibility
 
-The universal app targets macOS 12 Monterey and later on Apple silicon and Intel. A startup check confirms which mode the app selects. Desktop checks cover what happens when you use the tray.
+Tuckbar targets macOS 12 Monterey and later. The universal app includes native code for Apple silicon and Intel Macs. The arm64 ZIP contains only Apple silicon code. A startup check reports which mode the app selects. Desktop checks cover the tray and menus.
+
+[Apple’s Rosetta guidance](https://support.apple.com/en-us/102527) describes the warning shown when an Intel component runs on Apple silicon. General-purpose translation ends after macOS 27. The limited exception for older games does not apply to Tuckbar. Build 14 sets [LSRequiresNativeExecution](https://developer.apple.com/documentation/bundleresources/information-property-list/lsrequiresnativeexecution) for both packages. Finder uses the native executable. If an earlier universal copy has **Open using Rosetta** checked, clear the checkbox.
 
 ## Modes and coverage
 
@@ -8,8 +10,25 @@ The universal app targets macOS 12 Monterey and later on Apple silicon and Intel
 | --- | --- | --- |
 | macOS 12 through 15 | `classic` | Divider behavior has automated coverage. Desktop checks remain open. |
 | macOS Tahoe 26 | `classic` | Placement and duplicate icons still need desktop checks on 26.3.1 and 26.7. |
-| macOS 27 or later with the [menu bar interface](../Sources/MenuVisibility.m) | `hosted` | Build 8 targets this mode. The desktop checks below identify the exact build tested. |
-| macOS 27 or later without that interface | `mirror` | The second row should leave original icons visible. Desktop verification remains open. |
+| macOS 27 with the [menu bar interface](../Sources/MenuVisibility.m) | `hosted` | Build 14 selected this mode on Apple silicon running macOS 27.2.1. See the build-specific checks below. |
+| macOS 28 or later | `mirror` | Simulated coverage only. Build 14 skips the private interface and native switch recovery. The second row is designed to leave original icons visible. |
+| macOS 27 without that interface | `mirror` | The second row should leave original icons visible. Desktop verification remains open. |
+
+## Tuckbar 1.4.3 build 14
+
+**Packaged apps.** The Apple silicon and universal ZIPs were extracted and checked on Apple silicon running macOS 27.2.1. Both passed ad hoc signature, minimum deployment target, screen capture reference and native startup checks. The arm64 executable contains only Apple silicon code. The universal executable contains arm64 and x86_64. Both selected hosted mode without Rosetta. Neither package has a Developer ID signature or Apple notarization.
+
+**Installed app.** After renewing Device Control and Data Access for the installed arm64 build, reopening Tuckbar showed **Open Row** in the overview. That action opened one row with nine selectable items and an options button. Escape closed the row. After Command-W closed the overview, Tuckbar was still running with no open windows. Accessibility reported a single Tuckbar tray button offering `AXPress`. This check did not click that button.
+
+**Automated checks.** The offscreen tests cover reopening the overview, dismissing setup, restoring the tray, organizing icons, resolving a temporary placeholder to a verified button, cancellation before dispatch and the single-attempt limit. Simulated macOS 28 and 29 sessions skipped private host discovery and native switch access during startup, pause, resume and quit. A pending recovery record was preserved. On simulated macOS 27, restoration remained available even when the hosted interface was absent.
+
+**Still to test.** Native Intel hardware, a real macOS 28 desktop, installation from a browser download, changes to actual Control Center switches and their restoration, and live ChatGPT and WeChat dot transitions remain unverified. The reported duplicate icons on Tahoe still need a check on the affected Mac.
+
+### Earlier 1.4.3 preview checks
+
+- On build 12, each extracted app launched separately through Launch Services without an architecture override. Each ran as arm64 and presented a tray button and setup window. Both closed without any new grant.
+- An earlier preview checked two already visible app icons. One click on Cockpit Tools opened an anchored window that was then closed. A single WARP click produced no verifiable new anchored window. These checks did not exercise either app through the hidden row. They used button identity, window geometry and top-level roles without reading popover contents.
+- macOS exposed two disposable test buttons as separate apps alongside the four-circle Control Center group. This check left all per-app switches untouched.
 
 ## Tuckbar 1.4.2 build 8
 
@@ -48,13 +67,20 @@ Run the [compatibility script](../Tests/Compatibility.sh) from the project root 
 bash Tests/Compatibility.sh build/Tuckbar.app
 ```
 
-The script checks both architectures, deployment targets and signatures. It runs the startup diagnostic without opening the tray or requesting Accessibility access.
+For an Apple silicon-only build, use the matching check.
+
+```sh
+bash build.sh --arm64-only
+bash Tests/Compatibility.sh build/arm64/Tuckbar.app --arm64-only
+```
+
+The script verifies the expected architectures, deployment targets and signatures. By default it runs only the native startup diagnostic. This does not open the tray or request Accessibility access. Developers can explicitly add `--rosetta` for a universal build on Apple silicon running macOS 27 or earlier with Rosetta already installed. That opt-in diagnostic can trigger Apple’s Intel compatibility warning. On macOS 28 and later, the script skips it without probing the translation service.
 
 | Result | Meaning |
 | --- | --- |
 | `PASS` | The diagnostic matched the build, architecture, system and expected mode. |
 | `SKIP` | The Rosetta check did not run. |
-| `LIMITED` | Hosted mode is unavailable. The app selected mirror mode and the script exits with status 2. |
+| `LIMITED` | The app selected mirror mode. Originals remain visible. This is expected on 28 and later (exit 0). A missing host on 27 is reported separately (exit 2). |
 | `FAIL` | Investigate the reported check before claiming support. |
 
 For desktop testing, follow the [functional checklist](../CONTRIBUTING.md#check-the-affected-behavior). In divider mode, check both automatic and manual placement with a pinned button. In hosted mode, use two disposable buttons and confirm only the chosen original appears. In mirror mode, confirm both originals stay visible. Check restoration after quitting in every mode.

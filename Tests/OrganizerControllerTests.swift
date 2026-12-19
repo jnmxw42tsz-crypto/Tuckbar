@@ -1,0 +1,992 @@
+
+// This test runs synchronously with no application, event loop or live AX
+// objects. Only AppController, NativeSelection and Visibility see these
+// private substitutes for the workspace and system services.
+import AppKit
+
+fileprivate extension BarMode {
+    struct ProcessInfo {
+        static var processInfo = ProcessInfo()
+        var operatingSystemVersion = OperatingSystemVersion(majorVersion: 27, minorVersion: 0, patchVersion: 0)
+    }
+}
+
+private final class TestApplication {
+    var trusted = true
+    let currentEvent: NSEvent? = nil
+    private var expectingQuit = false
+    func expectQuit(_ action: () -> Void) {
+        expectingQuit = true
+        action()
+        precondition(!expectingQuit, "Expected a termination request")
+    }
+    func terminate(_ sender: Any?) {
+        precondition(expectingQuit, "Unexpected termination request")
+        expectingQuit = false
+    }
+}
+
+private let NSApp = TestApplication()
+private func AXIsProcessTrusted() -> Bool { NSApp.trusted }
+private func AXIsProcessTrustedWithOptions(_ options: CFDictionary) -> Bool { fatalError() }
+
+@MainActor
+private final class TBMenuVisibility {
+    static var available = true
+    static var probes = 0
+    static var supported: Bool {
+        get { probes += 1; return available }
+        set { available = newValue }
+    }
+    static var requests: [Set<String>]?
+    func showOnlyBundles(_ ids: [String], completion: @escaping @MainActor (NSError?) -> Void) {
+        precondition(Self.requests != nil, "Only hosted mode may install a filter")
+        Self.requests?.append(Set(ids))
+        completion(nil)
+    }
+    func invalidate() { precondition(Self.requests != nil) }
+}
+
+private final class NativeSwitchAccess {
+    struct AccessError: Error { let guaranteesNoWrite: Bool }
+    init(defaults: UserDefaults) { fatalError("Expected an injected session") }
+    var hasBookmark: Bool { fatalError() }
+    func read() throws -> Data { fatalError() }
+    func replace(_ old: Data, with new: Data) throws { fatalError() }
+    func request(completion: @escaping (Bool) -> Void) { fatalError() }
+}
+
+private struct NSRunningApplication {
+    static var running: [Self] = []
+    // A replacement may reuse the PID, bundle ID and URL of an exited app.
+    private let launchID: UUID
+    let processIdentifier: pid_t
+    let bundleIdentifier: String?
+    let bundleURL: URL?
+    var isTerminated = false
+    var activationPolicy: NSApplication.ActivationPolicy { .accessory }
+
+    init(_ id: String, _ pid: pid_t, _ url: URL? = nil) {
+        launchID = UUID()
+        bundleIdentifier = id
+        processIdentifier = pid
+        bundleURL = url
+    }
+
+    func isEqual(_ other: NSRunningApplication) -> Bool {
+        launchID == other.launchID
+    }
+
+    init?(processIdentifier: pid_t) {
+        guard let owner = Self.running.first(where: { $0.processIdentifier == processIdentifier }) else { return nil }
+        self = owner
+    }
+
+    static func runningApplications(withBundleIdentifier id: String) -> [Self] {
+        running.filter { $0.bundleIdentifier == id }
+    }
+}
+
+private final class NSWorkspace {
+    static let shared = NSWorkspace()
+    var runningApplications: [NSRunningApplication] { NSRunningApplication.running }
+    let notificationCenter = NotificationCenter()
+    static let didActivateApplicationNotification = AppKit.NSWorkspace.didActivateApplicationNotification
+    static let didWakeNotification = AppKit.NSWorkspace.didWakeNotification
+    static let activeSpaceDidChangeNotification = AppKit.NSWorkspace.activeSpaceDidChangeNotification
+    static let sessionDidBecomeActiveNotification = AppKit.NSWorkspace.sessionDidBecomeActiveNotification
+    func observe(_ key: KeyPath<NSWorkspace, [NSRunningApplication]>,
+                 changeHandler: @escaping (NSWorkspace, [NSRunningApplication]) -> Void) -> NSKeyValueObservation {
+        fatalError()
+    }
+    func open(_ url: URL) { fatalError() }
+    func urlForApplication(withBundleIdentifier id: String) -> URL? { fatalError() }
+}
+
+// Exercise start, pause and termination without creating an AppKit control.
+private final class NSStatusItem {
+    static let squareLength: CGFloat = 20
+    var autosaveName = ""
+    var isVisible = false
+    let button: Button? = Button()
+    final class Button {
+        var image: NSImage?
+        var toolTip: String?
+        weak var target: AnyObject?
+        var action: Selector?
+        func setAccessibilityLabel(_ value: String) {}
+        func setAccessibilityIdentifier(_ value: String) {}
+        func sendAction(on events: NSEvent.EventTypeMask) { precondition(events.contains(.leftMouseUp)) }
+        func highlight(_ value: Bool) { fatalError() }
+    }
+}
+
+private struct NSStatusBar {
+    static let system = NSStatusBar()
+    func statusItem(withLength length: CGFloat) -> NSStatusItem { NSStatusItem() }
+}
+
+private extension BarAnchor {
+    static func current(button: NSStatusItem.Button?, hostFrames: [CGRect]) -> BarAnchor? { fatalError() }
+}
+
+private final class ClassicBar {
+    enum Placement {
+        case checking, empty, overflow, incomplete, unavailable, blocked, misplaced, unverified, verified, mirror
+    }
+    let isAdjusting = false, isDrawerSafe = false, foldedCount = 0, parkedCount = 0
+    let diagnostic = "", placement = Placement.empty
+    init(mode: BarMode, tray: NSStatusItem, defaults: UserDefaults, canUpdate: @escaping () -> Bool,
+         publish: @escaping ([MenuItemRef], [MenuItemRef]) -> Void, lostAccess: @escaping () -> Void) { fatalError() }
+    static func monitors(_ app: NSRunningApplication) -> Bool { fatalError() }
+    private(set) var starts = 0
+    func start(pins: MenuBarPins) { starts += 1 }
+    func stop(keepDivider: Bool = false) {}
+    init() {}
+    func refresh(protectNewOwner: Bool = false) { precondition(!protectNewOwner) }
+    func adjustDivider() { fatalError() }
+    func resetDivider() { fatalError() }
+    func drawerClosed() { fatalError() }
+}
+
+private final class BarChanges {
+    static var starts = 0
+    init(onChange: @escaping () -> Void, onPoll: @escaping () -> Void) {}
+    func start() { Self.starts += 1 }
+    func stop() {}
+}
+
+private final class Drawer {
+    var didClose: (() -> Void)?
+    let isVisible = false, usesInteractiveEvents = false
+    func close() {}
+    func updateBadges(_ values: [String: String]) { fatalError() }
+    func show(_ entries: [ItemPresentation.Row], below anchor: BarAnchor, open: @escaping (MenuItemRef, Bool) -> Void,
+              options: @escaping (NSButton) -> Void, reveal: ((MenuItemRef) -> Void)?) { fatalError() }
+}
+
+private final class BadgeCenter {
+    // A badge owns the tooltip, so we don't need a live status button.
+    let values = ["test.synthetic": "1"]
+    private(set) var watched = [String]()
+    init(status: NSStatusItem?, drawer: Drawer) {}
+    func watch(_ items: [MenuItemRef]) { watched = items.map(\.bundleID) }
+    func stop() {}
+}
+
+private final class LiveArtworkCenter {
+    var enabled = false
+    init(drawer: Drawer, defaults: UserDefaults) {}
+    func watch(_ items: [MenuItemRef]) {}
+    func open(_ items: [MenuItemRef]) { fatalError() }
+    func close() {}
+    func stop() {}
+}
+
+// Only the window is replaced. The test uses the real organizer callbacks
+// and checks the entries the controller sends back after each move.
+@MainActor
+final class IconOrganizer {
+    struct Entry {
+        let id: String
+        let name: String
+        let icon: NSImage
+        let inDrawer: Bool
+        let note: String?
+        let movable: Bool
+    }
+    let move: (String, Bool) -> Void
+    let refresh: () -> Void
+    private(set) var isVisible = false
+    private(set) var entries = [Entry]()
+    init(move: @escaping (String, Bool) -> Void, refresh: @escaping () -> Void) {
+        self.move = move
+        self.refresh = refresh
+    }
+    func present(_ entries: [Entry]) { isVisible = true; update(entries) }
+    func update(_ entries: [Entry]) { self.entries = entries }
+    func close() { isVisible = false }
+}
+
+func L(_ english: String, _ simplified: String) -> String { english }
+
+struct MenuItemRef {
+    struct Origin {
+        func isCurrent(pid: pid_t, id: String) -> Bool {
+            NSRunningApplication(processIdentifier: pid)?.bundleIdentifier == id
+        }
+    }
+    let bundleID: String
+    let pid: pid_t
+    let identifier: String
+    let detail = ""
+    let isSupplementary = false, isSystem = false
+    var classic: Origin? = nil
+    fileprivate let originalOwner: NSRunningApplication?
+    func sameElement(as other: Self) -> Bool { pid == other.pid && identifier == other.identifier }
+    func matches(_ other: Self) -> Bool { sameElement(as: other) }
+}
+
+@MainActor
+enum ItemPresentation {
+    struct Row {
+        let item: MenuItemRef
+        let title: String
+        let icon = NSImage(size: NSSize(width: 16, height: 16))
+    }
+    static func prime(_ items: [MenuItemRef]) {}
+    static func row(_ items: [MenuItemRef]) -> [Row] { items.map { Row(item: $0, title: $0.bundleID) } }
+    static func displayName(for item: MenuItemRef) -> String { item.bundleID }
+    static func isCustomGroup(_ item: MenuItemRef) -> Bool {
+        item.bundleID == "com.apple.menuextra.controlcenter-BentoBox-1" && item.identifier == item.bundleID
+    }
+}
+
+private struct BarSnapshot {
+    var inventory: BarInventory<MenuItemRef>
+    var system: [MenuItemRef] = []
+    var clocks: [CGRect] = []
+    var buttons: [CGRect] = []
+}
+
+private enum DirectPressResult { case handled, stale, refused, unsupported }
+private enum OriginalOpenResult { case sent, manual, unavailable, notReady }
+
+private enum MenuAccess {
+    static let pressTimeout: TimeInterval = 2
+    static var visible = [MenuItemRef]()
+    static var scans = 0
+    @MainActor static func read<T>(_ operation: @escaping () -> T, then completion: @escaping @MainActor (T) -> Void) {
+        completion(operation())
+    }
+    static func attemptDirectPress(_ item: MenuItemRef, secondary: Bool, ticket: Progress, uniqueID: Bool,
+                                   completion: @escaping @MainActor (DirectPressResult) -> Void) {
+        fatalError("Native activation must reveal a single verified original first")
+    }
+    static func inventory() -> BarInventory<MenuItemRef> {
+        scans += 1
+        return BarInventory(items: visible, slots: Dictionary(grouping: visible, by: \.pid).mapValues(\.count), live: true)
+    }
+    static func snapshot() -> BarSnapshot { BarSnapshot(inventory: inventory()) }
+}
+
+private enum MenuItems {
+    static var meters = [MenuItemRef]()
+    static func organizerMeters(for owners: [pid_t: String]) -> [MenuItemRef] {
+        meters.filter { owners[$0.pid] == $0.bundleID }
+    }
+    static func withSnapshot<T>(_ body: () -> T) -> T { body() }
+    static func placeholderOnlyOwners() -> [pid_t: String] { [:] }
+    static func supplementaryItems(for owners: [pid_t: String], skipping known: Set<pid_t>,
+                                   budget: TimeInterval, requireComplete: Bool = false) -> [MenuItemRef] { [] }
+    static func hasLiveBar() -> Bool { fatalError() }
+    static func slotCounts() -> [pid_t: Int] { fatalError() }
+    static func ownButtonFrames() -> [CGRect] { [] }
+    static func clockFrames() -> [CGRect] { [] }
+    static var systemVisible = Set<String>()
+    static func hitTestableSystemIDs(_ items: [MenuItemRef]) -> Set<String> {
+        systemVisible.intersection(items.map(\.bundleID))
+    }
+    static func clockHit(at point: CGPoint) -> Bool { fatalError() }
+    static func temporaryConflict(for item: MenuItemRef, keepingHidden hidden: Set<String>) -> Bool { fatalError() }
+
+    static let frame = CGRect(x: 520, y: 0, width: 22, height: 22)
+    static var isolated: MenuItemRef?
+    static var actions: [(String, Bool, Set<String>)] = []
+    static var replies = [OriginalOpenResult]()
+    static var resolutions = 0
+    static func canIsolate(_ item: MenuItemRef, allowMissingOwner: Bool) -> Bool {
+        allowMissingOwner && isolated?.sameElement(as: item) == true
+    }
+    static func temporaryFrames(for item: MenuItemRef, keepingHidden hidden: Set<String>) -> [CGRect] {
+        precondition(isolated?.sameElement(as: item) == true && !hidden.contains(item.bundleID))
+        return [frame]
+    }
+    static func openOriginal(_ item: MenuItemRef, secondary: Bool, keepingHidden hidden: Set<String>,
+                             usableFrames: [CGRect], shouldProceed: () -> Bool) -> OriginalOpenResult {
+        precondition(shouldProceed() && usableFrames == [frame])
+        resolutions += 1
+        let reply = replies.isEmpty ? OriginalOpenResult.sent : replies.removeFirst()
+        if reply == .sent { actions.append((item.bundleID, secondary, hidden)) }
+        return reply
+    }
+}
+
+private extension AppController {
+    final class SetupWindow {
+        let onCancel: () -> Void
+        let onQuit: () -> Void
+        let onOpenRow: () -> Void
+        var allowPresentation = false
+        private(set) var page: SetupPage?
+        var isVisible: Bool { page != nil }
+        var isOverview: Bool {
+            if case .overview? = page { return true }
+            return false
+        }
+        init(onCancel: @escaping () -> Void, onAuthorize: @escaping () -> Void,
+             onRetry: @escaping () -> Void, onQuit: @escaping () -> Void,
+             onOptions: @escaping () -> Void, onOpenRow: @escaping () -> Void) {
+            self.onCancel = onCancel
+            self.onQuit = onQuit
+            self.onOpenRow = onOpenRow
+        }
+        func present(_ page: SetupPage) {
+            precondition(allowPresentation, "Unexpected setup prompt")
+            self.page = page
+        }
+        func bringForward() { fatalError() }
+        func dismiss() { page = nil }
+    }
+
+    struct NSScreen {
+        static let screens = [NSScreen()]
+        let frame = CGRect(x: 0, y: 0, width: 1440, height: 900)
+        let safeAreaInsets = NSEdgeInsets()
+    }
+
+    // Run delayed discovery explicitly and perform the controller's stored
+    // rescan/return work items by hand. Never sleep or start the main loop.
+    @MainActor final class DispatchQueue {
+        static let main = DispatchQueue()
+        private var reads = [() -> Void]()
+        var pending: Int { reads.count }
+        func async(_ work: @escaping () -> Void) { fatalError() }
+        func asyncAfter(deadline: DispatchTime, execute work: DispatchWorkItem) {}
+        func asyncAfter(deadline: DispatchTime, execute work: @escaping () -> Void) { reads.append(work) }
+        func nextRead() {
+            precondition(reads.count == 1)
+            reads.removeFirst()()
+        }
+    }
+}
+
+// Model the same binary key/value pairs as the native switch store, with
+// one unrelated switch the user disabled before Tuckbar was launched.
+private final class SwitchStore {
+    private let ids: [String]
+    private(set) var data: Data
+    private(set) var writes = 0
+
+    init(_ owners: [String]) {
+        ids = owners + ["test.untouched"]
+        data = Self.encode(ids, hidden: [])
+    }
+
+    private static func encode(_ ids: [String], hidden: Set<String>) -> Data {
+        var rows = [[String: Any]]()
+        for id in ids {
+            let location = ["bundle": ["_0": id]]
+            rows.append(location)
+            rows.append(["location": location, "menuItemLocations": [location],
+                         "isAllowed": id != "test.untouched" && !hidden.contains(id)])
+        }
+        return try! PropertyListSerialization.data(fromPropertyList: rows, format: .binary, options: 0)
+    }
+
+    func replace(_ expected: Data, _ next: Data) {
+        precondition(expected == data && next != data)
+        data = next
+        writes += 1
+    }
+
+    func externalChange(hidden: Set<String>) {
+        data = Self.encode(ids, hidden: hidden)
+    }
+
+    func verify(hidden: Set<String>, writes count: Int) {
+        let actual = try! PropertyListSerialization.propertyList(from: data, format: nil) as! NSArray
+        let expected = try! PropertyListSerialization.propertyList(from: Self.encode(ids, hidden: hidden),
+                                                                    format: nil) as! NSArray
+        precondition(actual == expected, "Unexpected native switch change for \(hidden)")
+        precondition(writes == count, "Expected \(count) replacements, saw \(writes)")
+    }
+}
+
+@main
+@MainActor
+private enum OrganizerControllerTests {
+    static func main() throws {
+        let suite = "test.OrganizerController.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        // NativeSwitches deliberately rejects symlinks anywhere in an app
+        // path. Resolve the test workspace through realpath, since macOS's
+        // /var path is itself a symlink on this host.
+        let rawRoot = CommandLine.arguments[1]
+        guard let physical = realpath(rawRoot, nil) else { throw CocoaError(.fileNoSuchFile) }
+        defer { free(physical) }
+        let root = URL(fileURLWithPath: String(cString: physical), isDirectory: true)
+        AppController.testOverview(defaults: defaults, root: root)
+        try AppController.testOrganizer(defaults: defaults, root: root)
+        try AppController.testSharedSwitch(defaults: defaults, root: root)
+        AppController.testHostedAndMirror(defaults: defaults)
+        try AppController.testNativeRecovery(defaults: defaults, root: root)
+        print("Organizer controller passed with synthetic hosted, mirror and native selections.")
+    }
+}
+
+private extension AppController {
+    static func testOverview(defaults: UserDefaults, root: URL) {
+        let quit = Notification(name: NSApplication.willTerminateNotification)
+        func makeController() -> AppController {
+            let controller = AppController(defaults: defaults)
+            controller.nativeSession = NativeSession(journalURL: root.appendingPathComponent("overview/undo.json"),
+                                                     read: { fatalError() }, replace: { _, _ in fatalError() })
+            controller.installButton()
+            controller.setup.allowPresentation = true
+            return controller
+        }
+        func clickStatus(_ controller: AppController) {
+            guard controller.status.isVisible, let button = controller.status.button,
+                  button.target === controller, let action = button.action else {
+                fatalError("Missing menu bar entry or action")
+            }
+            controller.perform(action)
+        }
+        func closePrompt(_ controller: AppController, _ phase: Phase) {
+            precondition(controller.phase == phase && controller.setup.isVisible && !controller.setup.isOverview)
+            controller.setup.onCancel()
+            precondition(!controller.setup.isVisible && controller.phase == phase && controller.status.isVisible)
+        }
+        func cancelScan(_ controller: AppController) {
+            precondition((controller.phase == .starting || controller.phase == .filtering) &&
+                         DispatchQueue.main.pending == 1)
+            controller.applicationWillTerminate(quit)
+            DispatchQueue.main.nextRead()
+            precondition(DispatchQueue.main.pending == 0)
+        }
+
+        let app = makeController()
+        let entry = app.status!
+        func done(_ phase: Phase) {
+            precondition(app.phase == phase && app.setup.isVisible && app.setup.isOverview)
+            let revision = app.revision
+            // Deliver the callback while visible to verify the controller's
+            // dismissal independently of any window-level close.
+            app.setup.onCancel()
+            precondition(!app.setup.isVisible && !app.setup.isOverview, "Done left the overview open")
+            precondition(app.phase == phase && app.revision == revision)
+            precondition(app.status === entry && entry.isVisible && entry.button?.target === app)
+        }
+        entry.isVisible = false
+        app.showOverview()
+        precondition(entry.isVisible, "Opening the overview must restore the menu bar entry")
+        done(.starting)
+        // A stale view callback after Done must be inert.
+        app.setup.onOpenRow()
+        precondition(app.phase == .starting && !app.openAfterDiscovery && !app.setup.isVisible)
+        app.applySelection()
+        entry.isVisible = false
+        app.checkPermission()
+        precondition(entry.isVisible && app.phase == .ready && !app.setup.isVisible)
+        // With an empty row the installed status action reopens the overview.
+        for _ in 0..<2 {
+            clickStatus(app)
+            done(.ready)
+        }
+        app.pause()
+        app.showOverview()
+        done(.paused)
+
+        NSApp.trusted = false
+        app.start()
+        precondition(app.phase == .permission && app.setup.isVisible && !app.setup.isOverview)
+        NSApp.trusted = true
+        app.setup.onCancel()
+        precondition(app.phase == .starting && !app.setup.isVisible)
+        app.showOverview()
+        cancelScan(app)
+        let wasVisible = app.setup.isVisible
+        app.setup.onCancel()
+        precondition(app.phase == .exiting && app.setup.isVisible == wasVisible)
+
+        // Requesting the row during discovery must preserve the in-flight scan.
+        for filtering in [false, true] {
+            let scanning = makeController()
+            scanning.start()
+            scanning.showOverview()
+            if filtering { scanning.phase = .filtering }
+            guard case .overview(_, _, _, _, true)? = scanning.setup.page else {
+                fatalError("The overview must offer access while discovering icons")
+            }
+            precondition(!scanning.openAfterDiscovery)
+            let revision = scanning.revision
+            scanning.setup.onOpenRow()
+            precondition(!scanning.setup.isVisible && scanning.status.isVisible && scanning.openAfterDiscovery)
+            precondition(scanning.revision == revision && !scanning.drawer.isVisible)
+            cancelScan(scanning)
+        }
+
+        let denied = makeController()
+        NSApp.trusted = false
+        denied.start()
+        closePrompt(denied, .permission)
+        denied.checkPermission()
+        precondition(!denied.setup.isVisible, "Polling must not reopen a dismissed permission prompt")
+        clickStatus(denied)
+        guard case .permission? = denied.setup.page else { fatalError("Missing permission page") }
+        // The window delegate can close the panel before forwarding cancel.
+        denied.setup.dismiss()
+        denied.status.isVisible = false
+        denied.setup.onCancel()
+        precondition(denied.phase == .permission && denied.status.isVisible && !denied.setup.isVisible)
+        NSApp.trusted = true
+        denied.checkPermission()
+        precondition(!denied.setup.isVisible && denied.status.isVisible)
+        cancelScan(denied)
+
+        let failed = makeController()
+        failed.showFailure()
+        closePrompt(failed, .failed)
+        clickStatus(failed)
+        cancelScan(failed)
+
+        // An unavailable OS still has an installed button for reopening setup.
+        BarMode.ProcessInfo.processInfo.operatingSystemVersion.majorVersion = 11
+        let unsupported = makeController()
+        unsupported.start()
+        closePrompt(unsupported, .unsupported)
+        clickStatus(unsupported)
+        guard case .unsupported? = unsupported.setup.page else { fatalError("Missing unsupported page") }
+        BarMode.ProcessInfo.processInfo.operatingSystemVersion.majorVersion = 27
+
+        let quitting = makeController()
+        quitting.showOverview()
+        NSApp.expectQuit(quitting.setup.onQuit)
+        print("Overview, pending row, menu bar recovery, setup dismissal and explicit quit passed offscreen.")
+    }
+
+    static func testNativeRecovery(defaults: UserDefaults, root: URL) throws {
+        NSRunningApplication.running = []
+        defer {
+            BarMode.ProcessInfo.processInfo.operatingSystemVersion.majorVersion = 27
+            TBMenuVisibility.supported = true
+            defaults.removeObject(forKey: nativeModeKey)
+        }
+
+        func launch(_ major: Int, host: Bool) -> AppController {
+            BarMode.ProcessInfo.processInfo.operatingSystemVersion.majorVersion = major
+            TBMenuVisibility.supported = host
+            TBMenuVisibility.probes = 0
+            BarChanges.starts = 0
+            let controller = AppController(defaults: defaults)
+            controller.status = NSStatusItem()
+            if controller.mode != .hosted { controller.classic = ClassicBar() }
+            return controller
+        }
+        let quit = Notification(name: NSApplication.willTerminateNotification)
+        let id = "test.recovery"
+        func leaveJournal(_ url: URL, store: SwitchStore) throws {
+            let previous = NativeSession(journalURL: url, read: { store.data }, replace: store.replace)
+            try previous.apply([id], owners: [id: id])
+            store.verify(hidden: [id], writes: 1)
+            // Dropping the session releases its lock without restoring it.
+        }
+        defaults.set(true, forKey: nativeModeKey)
+        for major in [26, 28, 29] {
+            // The stub NativeSwitchAccess initializer traps if *any* recovery
+            // path attempts to initialize the real lazy session.
+            let fresh = launch(major, host: true)
+            fresh.start()
+            fresh.pause()
+            fresh.applicationWillTerminate(quit)
+            precondition(TBMenuVisibility.probes == 0 && BarChanges.starts == 0)
+
+            let journal = root.appendingPathComponent("saved-\(major)/undo.json")
+            let store = SwitchStore([id])
+            try leaveJournal(journal, store: store)
+            let before = try Data(contentsOf: journal)
+            let controller = launch(major, host: true)
+            precondition(controller.mode == (major == 26 ? .classic : .mirror) && !controller.nativeModeEnabled)
+            controller.nativeSession = NativeSession(journalURL: journal, read: {
+                fatalError("Unsupported OS read the switch store")
+            }, replace: { _, _ in fatalError("Unsupported OS wrote the switch store") })
+            controller.start()
+            precondition(controller.classic?.starts == 1 && !controller.nativeRecoveryBlocked)
+            controller.pause()
+            controller.togglePause()
+            precondition(controller.classic?.starts == 2 && !controller.nativeRecoveryBlocked)
+            controller.applicationWillTerminate(quit)
+            let after = try Data(contentsOf: journal)
+            precondition(after == before && controller.nativeSession.recoveryPending)
+            precondition(controller.phase == .exiting && !controller.visibility.isFiltering)
+            precondition(TBMenuVisibility.probes == 0 && BarChanges.starts == 0)
+            store.verify(hidden: [id], writes: 1)
+        }
+
+        // macOS 27 can still undo existing claims when native mode was turned
+        // off, including if its private hosting interface is unavailable.
+        defaults.set(false, forKey: nativeModeKey)
+        for host in [true, false] {
+            let journal = root.appendingPathComponent("mac27-\(host)/undo.json")
+            let store = SwitchStore([id])
+            try leaveJournal(journal, store: store)
+            let controller = launch(27, host: host)
+            controller.nativeSession = NativeSession(journalURL: journal, read: { store.data }, replace: store.replace)
+            controller.start()
+            precondition(controller.mode == (host ? .hosted : .mirror) && !controller.nativeRecoveryBlocked)
+            precondition(TBMenuVisibility.probes == 1 && BarChanges.starts == (host ? 1 : 0))
+            precondition(!FileManager.default.fileExists(atPath: journal.path))
+            store.verify(hidden: [], writes: 2)
+            controller.applicationWillTerminate(quit)
+            if host { DispatchQueue.main.nextRead() } // cancelled by termination
+            store.verify(hidden: [], writes: 2)
+        }
+
+        let journal = root.appendingPathComponent("mac27-no-access/undo.json")
+        let store = SwitchStore([id])
+        try leaveJournal(journal, store: store)
+        let before = try Data(contentsOf: journal)
+        let mirror = launch(27, host: false)
+        mirror.nativeSession = NativeSession(journalURL: journal, read: { throw CocoaError(.fileReadNoPermission) },
+                                             replace: { _, _ in fatalError("Failed recovery must not write") })
+        mirror.start()
+        precondition(mirror.classic?.starts == 1 && !mirror.nativeRecoveryBlocked && mirror.nativeHintText != nil)
+        mirror.applicationWillTerminate(quit)
+        let after = try Data(contentsOf: journal)
+        precondition(before == after && mirror.nativeSession.recoveryPending)
+        store.verify(hidden: [id], writes: 1)
+        print("Recovery passed on simulated macOS 27. No host probes or switch access on 26, 28 or 29.")
+    }
+
+    static func testOrganizer(defaults: UserDefaults, root: URL) throws {
+        func owner(_ id: String, _ pid: pid_t) throws -> MenuItemRef {
+            let url = root.appendingPathComponent(id + ".app", isDirectory: true)
+            let contents = url.appendingPathComponent("Contents", isDirectory: true)
+            try FileManager.default.createDirectory(at: contents, withIntermediateDirectories: true)
+            let info = ["CFBundlePackageType": "APPL", "CFBundleIdentifier": id]
+            try PropertyListEncoder().encode(info).write(to: contents.appendingPathComponent("Info.plist"))
+            let app = NSRunningApplication(id, pid, url)
+            NSRunningApplication.running.append(app)
+            return MenuItemRef(bundleID: id, pid: pid, identifier: id + ".button", originalOwner: app)
+        }
+
+        let a = "test.organizer.alpha", b = "test.organizer.beta"
+        let both: Set<String> = [a, b]
+        let store = SwitchStore([a, b])
+        let journal = root.appendingPathComponent("session/undo.json")
+        defaults.set(true, forKey: nativeModeKey)
+        let controller = AppController(defaults: defaults)
+        controller.nativeSession = NativeSession(journalURL: journal, read: { store.data }, replace: store.replace)
+        precondition(controller.mode == .hosted && controller.nativeModeEnabled)
+        NSRunningApplication.running = [NSRunningApplication("com.apple.MenuBarAgent", 700001)]
+        let first = try owner(a, 700002)
+        MenuAccess.visible = [first]
+        controller.readBar()
+        DispatchQueue.main.nextRead()
+        store.verify(hidden: [a], writes: 1)
+        controller.showOrganizer()
+        let window = controller.organizer!
+        precondition(window.isVisible && window.entries.map(\.id) == [a])
+
+        func refresh(_ visible: [MenuItemRef]) {
+            MenuAccess.visible = visible
+            let scans = MenuAccess.scans
+            window.refresh()
+            guard let work = controller.rescan else { fatalError("Refresh was not scheduled") }
+            work.perform()
+            precondition(MenuAccess.scans == scans + 1 && !controller.refreshInFlight && !controller.refreshNeeded)
+        }
+
+        func check(_ hidden: Set<String>, pinned: Set<String> = [], writes: Int) {
+            precondition(controller.phase == .ready && !controller.nativeRecoveryBlocked)
+            precondition(controller.nativeHintText == nil && controller.temporaryBundle == nil)
+            precondition(!controller.visibility.isFiltering && controller.managedHidden == hidden)
+            precondition(controller.chosenItems.map(\.bundleID) == hidden.sorted())
+            precondition(controller.badges.watched == hidden.sorted())
+            precondition(controller.pins.identifiers == pinned)
+            precondition((defaults.stringArray(forKey: MenuBarPins.key) ?? []) == pinned.sorted())
+            precondition(window.entries.map(\.id) == [a, b] && window.entries.allSatisfy(\.movable))
+            precondition(window.entries.filter(\.inDrawer).map(\.id) == hidden.sorted())
+            precondition(FileManager.default.fileExists(atPath: journal.path) == !hidden.isEmpty)
+            store.verify(hidden: hidden, writes: writes)
+        }
+
+        // Only the newcomer is visible to discovery. Each refresh must keep
+        // all earlier claims intact, even when no original buttons remain.
+        let second = try owner(b, 700003)
+        refresh([second])
+        check(both, writes: 2)
+        refresh([])
+        check(both, writes: 2)
+
+        // Drive both directions through the actual callbacks. A second drop
+        // on the same column and an arbitrary bundle ID must be inert.
+        window.move("test.nonexistent", false)
+        window.move(a, false)
+        check([b], pinned: [a], writes: 3)
+        window.move(a, false)
+        refresh([first])
+        check([b], pinned: [a], writes: 3)
+        window.move(b, false)
+        check([], pinned: both, writes: 4)
+        precondition(AppController(defaults: defaults).pins.identifiers == both)
+        window.move(a, true)
+        check([a], pinned: [b], writes: 5)
+        window.move(a, true)
+        check([a], pinned: [b], writes: 5)
+        window.move(b, true)
+        check(both, writes: 6)
+        precondition(AppController(defaults: defaults).pins.identifiers.isEmpty)
+
+        // A user re-enables the apps outside Tuckbar. Ordinary refreshes
+        // respect both choices. An explicit retry releases exactly one hold
+        // even though neither app was ever pinned by these external changes.
+        store.externalChange(hidden: [b])
+        refresh([first])
+        check([b], writes: 6)
+        refresh([first])
+        check([b], writes: 6)
+        store.externalChange(hidden: [])
+        refresh([first, second])
+        check([], writes: 6)
+        window.move(a, true)
+        refresh([second])
+        check([a], writes: 7)
+        window.move(b, true)
+        check(both, writes: 8)
+
+        // The same controller opens the selected original only after its
+        // frame is confirmed. Option-click is display-only. The second app
+        // stays hidden through every action and each timed return.
+        MenuItems.isolated = first
+        var writes = store.writes
+        for gesture: Bool? in [nil, false, true] {
+            let actions = MenuItems.actions.count
+            if let gesture { controller.activate(first, secondary: gesture) }
+            else { controller.revealOriginal(first) }
+            precondition(controller.phase == .temporary && controller.temporaryBundle == a)
+            precondition(!controller.canReveal(second) && controller.managedHidden == [b])
+            precondition(MenuItems.actions.count == actions)
+            store.verify(hidden: [b], writes: writes + 1)
+            controller.activate(second, secondary: false)
+            window.move(b, false)
+            DispatchQueue.main.nextRead()
+            precondition(controller.temporaryFrames == [MenuItems.frame])
+            if let gesture {
+                precondition(MenuItems.actions.count == actions + 1)
+                let (id, secondary, hidden) = MenuItems.actions.last!
+                precondition(id == a && secondary == gesture && hidden == [b])
+            } else {
+                precondition(MenuItems.actions.count == actions)
+            }
+            store.verify(hidden: [b], writes: writes + 1)
+            guard let timer = controller.activationWatchdog else { fatalError("Missing timed return") }
+            timer.perform()
+            writes += 2
+            check(both, writes: writes)
+        }
+        // A temporary placeholder can settle after the first read. Retry
+        // only pre-action observations, once per revalidated visible frame.
+        // Terminal or cancelled attempts must never turn into a delayed click.
+        let scenarios: [([OriginalOpenResult], Int, Bool)] = [
+            ([.notReady, .sent], 1, false),
+            (Array(repeating: .notReady, count: temporaryDelays.count), 0, false),
+            ([.unavailable], 0, false),
+            ([.manual], 0, false),
+            ([.notReady], 0, true)
+        ]
+        for (replies, expectedClicks, cancel) in scenarios {
+            let before = MenuItems.actions.count
+            let resolutions = MenuItems.resolutions
+            MenuItems.replies = replies
+            controller.activate(first, secondary: false)
+            guard let ticket = controller.activationTicket else { fatalError("Missing action ticket") }
+            for _ in replies {
+                precondition(controller.activationTicket === ticket && !ticket.isCancelled)
+                DispatchQueue.main.nextRead()
+                store.verify(hidden: [b], writes: writes + 1)
+            }
+            if cancel {
+                ticket.cancel()
+                DispatchQueue.main.nextRead()
+            }
+            precondition(MenuItems.replies.isEmpty && MenuItems.resolutions == resolutions + replies.count)
+            precondition(MenuItems.actions.count == before + expectedClicks && DispatchQueue.main.pending == 0)
+            precondition(controller.temporaryFrames == [MenuItems.frame] && controller.temporaryBundle == a)
+            guard let close = controller.activationWatchdog else { fatalError("No return after resolution") }
+            close.perform()
+            writes += 2
+            check(both, writes: writes)
+        }
+        // A process can exit while the original is open. Even when its
+        // replacement reuses all visible identifiers, a stale timer must
+        // leave it alone until an explicit return through Organize Icons.
+        let actions = MenuItems.actions.count
+        controller.revealOriginal(first)
+        DispatchQueue.main.nextRead()
+        guard let timer = controller.activationWatchdog else { fatalError("Missing replacement guard") }
+        NSRunningApplication.running.removeAll { $0.processIdentifier == first.pid }
+        let replacement = try owner(a, first.pid)
+        timer.perform()
+        writes += 1
+        precondition(controller.phase == .ready && controller.temporaryBundle == nil)
+        precondition(controller.nativeHintText != nil && controller.managedHidden == [b])
+        precondition(MenuItems.actions.count == actions)
+        store.verify(hidden: [b], writes: writes)
+        refresh([replacement])
+        check([b], writes: writes)
+        window.move(a, true)
+        writes += 1
+        check(both, writes: writes)
+        precondition(controller.restoreNative(bestEffort: true))
+        store.verify(hidden: [], writes: writes + 1)
+        precondition(!controller.nativeSession.active && !FileManager.default.fileExists(atPath: journal.path))
+    }
+}
+
+// Exercise the actual move callbacks, including the edge where the last
+// hidden button leaves the second row. Never create a real status item.
+private extension AppController {
+    static func testHostedAndMirror(defaults: UserDefaults) {
+        defaults.removeObject(forKey: nativeModeKey)
+        defaults.removeObject(forKey: MenuBarPins.key)
+        NSRunningApplication.running = []
+        func item(_ id: String, _ pid: pid_t) -> MenuItemRef {
+            let app = NSRunningApplication(id, pid)
+            NSRunningApplication.running.append(app)
+            return MenuItemRef(bundleID: id, pid: pid, identifier: id, originalOwner: app)
+        }
+        let app = item("test.organizer.app", 710001)
+        let meter = item("com.bjango.istatmenus.status", 710002)
+        let group = item("com.apple.menuextra.controlcenter-BentoBox-1", 710003)
+        let id = app.bundleID
+        TBMenuVisibility.requests = []
+        let hosted = AppController(defaults: defaults)
+        hosted.catalog = [app]
+        hosted.extras = [group]
+        hosted.applySelection()
+        precondition(hosted.mode == .hosted && hosted.managedHidden == [id])
+        precondition(TBMenuVisibility.requests?.last?.contains(meter.bundleID) == true)
+        hosted.showOrganizer()
+        let window = hosted.organizer!
+        func row(_ item: MenuItemRef) -> IconOrganizer.Entry {
+            let matches = window.entries.filter { $0.id == item.bundleID }
+            precondition(matches.count == 1)
+            return matches[0]
+        }
+        // Seeing a running iStat helper alone must not manufacture a row.
+        precondition(!window.entries.contains { $0.id == meter.bundleID })
+        MenuItems.meters = [meter, meter]
+        window.refresh()
+        precondition(!row(meter).movable && !row(meter).inDrawer && row(meter).note != nil)
+        precondition(row(app).movable && row(app).inDrawer)
+        precondition(!row(group).movable && row(group).inDrawer)
+        MenuItems.systemVisible = [group.bundleID]
+        DispatchQueue.main.nextRead()
+        precondition(!row(group).inDrawer)
+        window.move(group.bundleID, true)
+        window.move(meter.bundleID, true)
+        precondition(hosted.pins.identifiers.isEmpty && hosted.chosenItems.map(\.bundleID) == [id])
+        precondition(TBMenuVisibility.requests?.count == 1)
+        window.move(id, false)
+        precondition(!row(app).inDrawer && row(app).movable && !row(group).inDrawer)
+        precondition(hosted.pins.identifiers == [id] && hosted.managedHidden.isEmpty)
+        precondition(!hosted.visibility.isFiltering && hosted.badges.watched.isEmpty)
+        window.move(id, false)
+        MenuItems.systemVisible = []
+        window.move(id, true)
+        DispatchQueue.main.nextRead()
+        precondition(row(app).inDrawer && row(group).inDrawer && !row(group).movable)
+        precondition(hosted.managedHidden == [id] && hosted.pins.identifiers.isEmpty)
+        precondition(TBMenuVisibility.requests?.count == 2 && hosted.badges.watched == [id])
+        // A reused PID and identical bundle ID do not identify the same meter.
+        NSRunningApplication.running.removeAll { $0.processIdentifier == meter.pid }
+        _ = item(meter.bundleID, meter.pid)
+        hosted.updateOrganizer()
+        precondition(!window.entries.contains { $0.id == meter.bundleID })
+        hosted.visibility.restore()
+        hosted.organizer?.close()
+        TBMenuVisibility.requests = nil
+        MenuItems.meters = []
+
+        // Mirror mode publishes a second-row selection while leaving the
+        // original in place. Exercise both saved moves while grouping is
+        // paused, then simulate ClassicBar publishing the resulting selection.
+        TBMenuVisibility.supported = false
+        defer { TBMenuVisibility.supported = true }
+        let mirror = AppController(defaults: defaults)
+        var copy = app
+        copy.classic = .init()
+        mirror.classic = ClassicBar()
+        mirror.catalog = [copy]
+        mirror.classicRow = [copy]
+        mirror.phase = .ready
+        mirror.showOrganizer()
+        let view = mirror.organizer!
+        func checkMirror(_ selected: Bool) {
+            mirror.updateOrganizer()
+            precondition(mirror.mode == .mirror && !mirror.visibility.isFiltering)
+            precondition(view.entries.count == 1 && view.entries[0].inDrawer == selected)
+            precondition(view.entries[0].movable && view.entries[0].note == "Original stays in the menu bar")
+            precondition(mirror.chosenItems.count == (selected ? 1 : 0))
+        }
+        checkMirror(true)
+        for selected in [false, true] {
+            mirror.phase = .paused
+            mirror.classicRow = []
+            mirror.updateOrganizer()
+            view.move(id, selected)
+            precondition(view.entries[0].inDrawer == selected && mirror.pins.keepsVisible(id) != selected)
+            precondition(defaults.stringArray(forKey: MenuBarPins.key) == (selected ? [] : [id]))
+            mirror.classicRow = selected ? [copy] : []
+            mirror.phase = .ready
+            checkMirror(selected)
+        }
+    }
+}
+
+// A shared native switch may already have been acquired by the automatic
+// selection. The organizer must show the real location without offering a
+// drag that would silently change a sibling's switch.
+private extension AppController {
+    static func testSharedSwitch(defaults: UserDefaults, root: URL) throws {
+        NSRunningApplication.running = []
+        func button(_ id: String, pid: pid_t, in folder: URL) throws -> MenuItemRef {
+            let url = folder.appendingPathComponent(id + ".app", isDirectory: true)
+            let contents = url.appendingPathComponent("Contents", isDirectory: true)
+            try FileManager.default.createDirectory(at: contents, withIntermediateDirectories: true)
+            let info = ["CFBundlePackageType": "APPL", "CFBundleIdentifier": id]
+            try PropertyListEncoder().encode(info).write(to: contents.appendingPathComponent("Info.plist"))
+            let app = NSRunningApplication(id, pid, url)
+            NSRunningApplication.running.append(app)
+            return MenuItemRef(bundleID: id, pid: pid, identifier: id, originalOwner: app)
+        }
+        let parent = try button("test.shared", pid: 720001, in: root)
+        let helpers = root.appendingPathComponent("test.shared.app/Contents/Helpers", isDirectory: true)
+        let helper = try button("test.shared.helper", pid: 720002, in: helpers)
+        let missing = try button("test.no-switch", pid: 720003, in: root)
+        let owner = ["bundle": ["_0": parent.bundleID]]
+        let child = ["bundle": ["_0": helper.bundleID]]
+        let pair: [Any] = [owner, ["location": owner, "menuItemLocations": [owner, child], "isAllowed": true]]
+        var data = try PropertyListSerialization.data(fromPropertyList: pair, format: .binary, options: 0)
+        var writes = 0
+        let controller = AppController(defaults: defaults)
+        let journal = root.appendingPathComponent("shared-session/undo.json")
+        controller.nativeSession = NativeSession(journalURL: journal, read: { data }, replace: { old, new in
+            precondition(old == data && new != old)
+            data = new
+            writes += 1
+        })
+        controller.catalog = [parent, helper, missing]
+        controller.applyNativeSelection()
+        controller.showOrganizer()
+        let window = controller.organizer!
+        for selected in [true, false] {
+            if !selected {
+                controller.pins = MenuBarPins(saved: [parent.bundleID])
+                controller.applyNativeSelection()
+            }
+            let hidden: Set<String> = selected ? [parent.bundleID, helper.bundleID] : []
+            let pins = controller.pins.saved
+            precondition(controller.managedHidden == hidden)
+            precondition(window.entries.count == 3 && window.entries.allSatisfy { !$0.movable && $0.note != nil })
+            precondition(Set(window.entries.filter(\.inDrawer).map(\.id)) == hidden)
+            for row in window.entries { window.move(row.id, !row.inDrawer) }
+            precondition(controller.pins.saved == pins && controller.managedHidden == hidden)
+            precondition(writes == (selected ? 1 : 2))
+        }
+        precondition(!controller.nativeSession.active)
+    }
+}

@@ -3,6 +3,18 @@ import Foundation
 @main
 enum ProbeTests {
     static func main() {
+        var moved = MenuBarPins()
+        let warp = "com.cloudflare.1dot1dot1dot1.macos"
+        let cockpit = "com.jlcodes.cockpit-tools"
+        precondition(BarPolicy.needsVisibleAnchor(warp) && BarPolicy.needsVisibleAnchor(cockpit))
+        precondition(!BarPolicy.needsVisibleAnchor(warp + ".fake") && !BarPolicy.needsVisibleAnchor("com.openai.chat"))
+        precondition(moved.setInDrawer(false, id: warp) && !moved.setInDrawer(false, id: warp))
+        precondition(moved.keepsVisible(warp) && !moved.keepsVisible(cockpit))
+        moved = MenuBarPins(saved: moved.saved)
+        precondition(moved.keepsVisible(warp) && moved.setInDrawer(true, id: warp))
+        precondition(!moved.setInDrawer(true, id: warp) && moved.saved.isEmpty)
+        precondition(!moved.setInDrawer(false, id: "com.apple.menuextra.controlcenter-BentoBox-1"))
+        precondition(!moved.setInDrawer(false, id: "com.bjango.istatmenus.status"))
         var checks = 0
         func check(_ ok: Bool, _ why: String) {
             precondition(ok, why)

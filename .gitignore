@@ -2,6 +2,8 @@
 /build/
 /.build/
 /DerivedData/
+/Artifacts/
+*.zip.sha256
 *.app/
 *.dSYM/
 *.o

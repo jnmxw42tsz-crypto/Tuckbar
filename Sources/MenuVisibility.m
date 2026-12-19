@@ -19,6 +19,9 @@
 }
 
 + (BOOL)supported {
+    // The bridge is also callable independently of BarMode selection.
+    // Never probe or load the private client outside its verified major OS.
+    if (NSProcessInfo.processInfo.operatingSystemVersion.majorVersion != 27) return NO;
     static BOOL available;
     static dispatch_once_t once;
     dispatch_once(&once, ^{

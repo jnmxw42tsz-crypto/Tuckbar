@@ -8,6 +8,12 @@ enum BarPolicy {
         return name == "com.bjango.istatmenus" || name.hasPrefix("com.bjango.istatmenus.")
     }
 
+    // These app-owned popovers lose their menu bar anchor when filtered.
+    // Reacquire the live original before dispatching the first action.
+    static func needsVisibleAnchor(_ id: String) -> Bool {
+        id == "com.cloudflare.1dot1dot1dot1.macos" || id == "com.jlcodes.cockpit-tools"
+    }
+
     static func recentClick(_ timestamp: TimeInterval, now: TimeInterval) -> Bool {
         let age = now - timestamp
         return age.isFinite && (0...0.30).contains(age)
@@ -59,6 +65,16 @@ struct MenuBarPins {
         allowed.formUnion(identifiers)
         allowed.formUnion(["com.bjango.istatmenus", "com.bjango.istatmenus.status", ownID])
         return (hidden, allowed)
+    }
+
+    /// A move is idempotent. A repeated drop cannot reverse the first one.
+    @discardableResult
+    mutating func setInDrawer(_ inDrawer: Bool, id: String) -> Bool {
+        guard Self.canPin(id) else { return false }
+        let old = identifiers
+        if inDrawer { identifiers.remove(id) }
+        else { identifiers.insert(id) }
+        return identifiers != old
     }
 
     mutating func toggle(_ id: String) {

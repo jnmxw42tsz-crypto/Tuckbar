@@ -1,0 +1,174 @@
+
+// Concatenate with IconOrganizer.swift to exercise its private offscreen
+// content and drop validation. No window is presented and no system
+// pasteboard, event queue or preference domain is used.
+private var organizerChinese = false
+func L(_ english: String, _ chinese: String) -> String { organizerChinese ? chinese : english }
+
+@main
+@MainActor
+enum IconOrganizerTests {
+    private static var checks = 0
+
+    static func check(_ pass: @autoclosure () -> Bool, _ message: String) {
+        checks += 1
+        precondition(pass(), message)
+    }
+
+    static func main() {
+        _ = NSApplication.shared
+        for chinese in [false, true] {
+            organizerChinese = chinese
+            IconOrganizer.testContent()
+        }
+        print("Icon organizer passed \(checks) offscreen checks.")
+    }
+}
+
+private extension IconOrganizer {
+    static func testContent() {
+        let image = NSImage(size: NSSize(width: 24, height: 24))
+        func entry(_ id: String, _ name: String, drawer: Bool = false, movable: Bool = true,
+                   note: String? = nil) -> Entry {
+            Entry(id: id, name: name, icon: image, inDrawer: drawer, note: note, movable: movable)
+        }
+        var moves = [String]()
+        var refreshes = 0
+        let app = entry("com.test.read", "Reader")
+        let locked = entry("com.apple.system", "Clock", movable: false, note: L("System item", "系统图标"))
+        let chat = entry("com.test.chat", "聊天 Chat", drawer: true)
+        let items = [app, locked, chat]
+        let ui = IconOrganizer(move: { moves.append($0 + ($1 ? " right" : " left")) },
+                               refresh: { refreshes += 1 })
+        ui.update(items)
+        ui.checkInteraction(app, locked, chat, moves: { moves }, refreshes: { refreshes })
+    }
+
+    func checkInteraction(_ app: Entry, _ locked: Entry, _ chat: Entry, moves: () -> [String], refreshes: () -> Int) {
+        func check(_ value: Bool, _ message: String) { IconOrganizerTests.check(value, message) }
+        let items = [app, locked, chat]
+        let left = bar.table, right = drawer.table
+        let content = window.contentView!
+        func layout() {
+            content.layoutSubtreeIfNeeded()
+            for table in [left, right] { table.layoutSubtreeIfNeeded() }
+        }
+        func token(_ table: NSTableView, _ index: Int) -> String? {
+            let item = self.tableView(table, pasteboardWriterForRow: index) as? NSPasteboardItem
+            return item?.string(forType: Self.pasteboardType)
+        }
+        func key(_ code: UInt16) -> NSEvent {
+            NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                             windowNumber: 0, context: nil, characters: "", charactersIgnoringModifiers: "",
+                             isARepeat: false, keyCode: code)!
+        }
+        func arrow(_ table: NSTableView, _ index: Int) -> NSButton {
+            let cell = self.tableView(table, viewFor: table.tableColumns[0], row: index)!
+            cell.frame = NSRect(x: 0, y: 0, width: 280, height: 50)
+            cell.layoutSubtreeIfNeeded()
+            return cell.subviews.compactMap { $0 as? NSButton }.first!
+        }
+        layout()
+        check(!isVisible, "offscreen construction must not present a window")
+        check(left.numberOfRows == 2 && right.numberOfRows == 1 && bar.count.stringValue == "2" &&
+              drawer.count.stringValue == "1", "both lists reflect the controller's snapshot")
+        check(left.accessibilityLabel() == L("Menu Bar", "系统菜单栏") && search.placeholderString == L("Find an app", "搜索应用"),
+              "localize the column and search field")
+        for size in [window.contentMinSize, NSSize(width: 900, height: 600)] {
+            window.setContentSize(size)
+            layout()
+            check(bar.frame.maxX < drawer.frame.minX && bar.frame.width == drawer.frame.width &&
+                  bar.frame.minY >= 0 && drawer.frame.maxY < search.frame.minY,
+                  "minimum and expanded layouts keep both columns separate")
+            check(left.bounds.width >= 250 && right.bounds.width >= 250 &&
+                  left.tableColumns[0].width >= 240 && right.tableColumns[0].width >= 240,
+                  "both table columns fill their scroll views")
+        }
+        let disabled = arrow(left, 1)
+        check(!disabled.isEnabled && disabled.toolTip == locked.note && token(left, 1) == nil &&
+              !requestMove(locked.id, toDrawer: true), "a locked item has an explanation and no move action")
+        check(token(left, -1) == nil && token(right, 20) == nil, "reject invalid row indexes")
+        let valid = token(left, 0)!
+        check(valid != app.id && !valid.contains(app.name), "dragging puts only an opaque token on the pasteboard")
+        check(!accept(right, source: nil, token: valid) && !accept(right, source: NSTableView(), token: valid) &&
+              !accept(right, source: right, token: valid) && !accept(left, source: left, token: valid) &&
+              !accept(right, source: left, token: "copied") && moves().isEmpty,
+              "external, forged and same-column drops cannot move anything")
+        check(accept(right, source: left, token: valid) && !accept(right, source: left, token: valid) &&
+              moves() == [app.id + " right"], "a legal drag moves exactly once")
+        update(items)
+        let back = token(right, 0)!
+        check(accept(left, source: right, token: back) && moves().last == chat.id + " left",
+              "a drop on the menu bar moves in the opposite direction")
+        update(items)
+        let live = token(left, 0)!
+        update([app, chat])
+        check(accept(right, source: left, token: live), "unrelated scan changes preserve a valid drag")
+        update(items)
+        let revoked = token(left, 0)!
+        update([Entry(id: app.id, name: app.name, icon: app.icon, inDrawer: false,
+                      note: "Unavailable", movable: false), locked, chat])
+        update(items)
+        check(!accept(right, source: left, token: revoked), "losing move permission invalidates the drag")
+        let stale = token(left, 0)!
+        update([locked, chat])
+        update(items)
+        check(!accept(right, source: left, token: stale), "reappearing IDs cannot revive a stale drag")
+        let replaced = token(left, 0)!
+        let replacement = token(left, 0)!
+        check(!accept(right, source: left, token: replaced) && replacement != replaced,
+              "a replacement drag invalidates the old token")
+        search.stringValue = "  REAd "
+        filterChanged()
+        check(!accept(right, source: left, token: replacement) && left.numberOfRows == 1 &&
+              right.numberOfRows == 0 && !drawer.empty.isHidden && bar.count.stringValue == "1 / 2",
+              "search filters both sides and invalidates an in-progress drag")
+        search.stringValue = "聊天"
+        filterChanged()
+        check(right.numberOfRows == 1 && left.numberOfRows == 0, "search understands Chinese app names")
+        search.stringValue = ""
+        filterChanged()
+        let before = moves().count
+        left.selectRowIndexes([0], byExtendingSelection: false)
+        left.keyDown(with: key(124))
+        check(moves().count == before + 1 && moves().last == app.id + " right",
+              "Right Arrow sends a selected menu app to Tuckbar")
+        let moved = Entry(id: app.id, name: app.name, icon: app.icon, inDrawer: true, note: nil, movable: true)
+        update([locked, chat, moved])
+        check(drawer.selectedEntry?.id == app.id, "the moved app stays selected across the controller update")
+        right.keyDown(with: key(123))
+        check(moves().count == before + 2 && moves().last == app.id + " left",
+              "Left Arrow sends the selected app back")
+        update(items)
+        let cell = self.tableView(left, viewFor: left.tableColumns[0], row: 0)!
+        let button = cell.subviews.compactMap { $0 as? NSButton }.first!
+        check(button.isEnabled && button.accessibilityLabel() ==
+              L("Add Reader to the second row", "将Reader添加到第二排"), "the add control is explicit")
+        check(arrow(right, 0).accessibilityLabel() ==
+              L("Remove 聊天 Chat from the second row", "从第二排移除聊天 Chat"), "the remove control is explicit")
+        button.performClick(nil)
+        check(moves().count == before + 3 && moves().last == app.id + " right", "click fires once")
+        update([app, locked])
+        layout()
+        check(right.numberOfRows == 0 && !drawer.empty.isHidden &&
+              drawer.empty.stringValue == L("Drag an app here", "将应用拖到这里") &&
+              right.bounds.height >= right.enclosingScrollView!.contentSize.height - 1,
+              "the full empty list remains a drop target")
+        check(accept(right, source: left, token: token(left, 0)), "the empty column accepts the first item")
+        let alias = Entry(id: app.id.uppercased(), name: "Alias", icon: app.icon, inDrawer: true, note: nil, movable: true)
+        update([app, alias])
+        check(token(left, 0) == nil && token(right, 0) == nil, "duplicate IDs are never guessed")
+        let many = (0..<40).map { i in
+            Entry(id: "test.\(i)", name: "Example \(i)", icon: app.icon, inDrawer: false, note: nil, movable: true)
+        }
+        update(many)
+        layout()
+        check(left.numberOfRows == 40 && left.bounds.height > left.visibleRect.height,
+              "a long list scrolls instead of growing the window")
+        refreshItems()
+        check(refreshes() == 1, "refresh invokes the controller")
+        let closing = token(left, 0)!
+        close()
+        check(!isVisible && !accept(right, source: left, token: closing), "closing cancels live drags")
+    }
+}

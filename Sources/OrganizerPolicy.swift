@@ -1,0 +1,92 @@
+import Foundation
+
+/// Project verified menu buttons into app-level choices. Saved pins alone
+/// never create rows, so a closed app cannot become a launcher shortcut.
+@MainActor
+enum OrganizerPolicy {
+    static func entries(catalog: [MenuItemRef], extras: [MenuItemRef], inDrawer: Set<String>,
+                        pins: MenuBarPins, mode: BarMode, native: Bool, paused: Bool,
+                        unavailable: Set<String>) -> [IconOrganizer.Entry] {
+        var seen = Set<String>()
+        var items = catalog.filter { item in
+            let id = item.bundleID
+            return (MenuBarPins.canPin(id) || BarPolicy.nativeMeter(id)) && seen.insert(id).inserted
+        }
+        items += extras.filter { ItemPresentation.isCustomGroup($0) && seen.insert($0.bundleID).inserted }
+
+        let rows = ItemPresentation.row(items)
+        let names = rows.map { row -> String in
+            // A drawer title can contain live status text. Use only the app
+            // name for sorting and searching, even for a multi-button owner.
+            let title = row.item.detail.isEmpty ? row.title : ItemPresentation.displayName(for: row.item)
+            let name = title.trimmingCharacters(in: .whitespacesAndNewlines)
+            return name.isEmpty ? row.item.bundleID : name
+        }
+        let duplicates = Dictionary(grouping: names, by: { $0.lowercased() })
+        let spellings = Dictionary(grouping: seen, by: { $0.lowercased() })
+
+        return rows.indices.map { index -> IconOrganizer.Entry in
+            let row = rows[index]
+            let id = row.item.bundleID
+            let base = names[index]
+            let name = duplicates[base.lowercased()]?.count == 1 ? base : "\(base) · \(id)"
+            let pinned = pins.keepsVisible(id)
+            // A saved exception can predate a failed release. Until the
+            // release succeeds, show the button where the drawer has it.
+            // While paused the two columns edit the next active selection.
+            let selected = paused ? !pinned : inDrawer.contains(id)
+
+            func entry(_ drawer: Bool, movable: Bool = true, note: String? = nil) -> IconOrganizer.Entry {
+                .init(id: id, name: name, icon: row.icon, inDrawer: drawer, note: note, movable: movable)
+            }
+
+            if BarPolicy.nativeMeter(id) {
+                return entry(false, movable: false, note: L("Live meters stay in the menu bar", "实时读数保留在菜单栏"))
+            }
+            if ItemPresentation.isCustomGroup(row.item) {
+                return entry(inDrawer.contains(id), movable: false,
+                             note: L("This system group can’t move separately", "由控制中心管理，无法单独移动"))
+            }
+            if spellings[id.lowercased()]?.count != 1 {
+                return entry(selected, movable: false, note: L("Conflicting app identifiers", "应用标识符冲突"))
+            }
+            if mode == .hosted && native && unavailable.contains(id) {
+                return entry(inDrawer.contains(id), movable: false,
+                             note: L("No independent macOS switch available", "没有可单独操作的 macOS 开关"))
+            }
+            if paused && mode != .unavailable {
+                return entry(selected, note: L("Applies when hiding resumes", "恢复隐藏后生效"))
+            }
+            if !native && (mode == .hosted || mode == .mirror) && selected == pinned {
+                // An in-flight filter or mirror refresh has not applied
+                // the last move yet. Repeating the same move would do nothing.
+                return entry(selected, movable: false, note: L("Updating the second row…", "正在更新第二排…"))
+            }
+            switch mode {
+            case .classic:
+                // An unpinned button outside the confirmed section cannot
+                // be tucked by unpinning it a second time.
+                if !pinned && !selected {
+                    return entry(false, movable: false,
+                                 note: L("Adjust the divider to include this app", "请调整分隔线，将此应用纳入隐藏范围"))
+                }
+                return entry(selected, note: L("Hiding depends on the divider", "隐藏范围取决于分隔线位置"))
+            case .mirror:
+                return entry(selected, note: L("Original stays in the menu bar", "原图标保留在菜单栏"))
+            case .hosted:
+                if native && !selected && !pinned {
+                    return entry(false, note: L("Move to retry the macOS switch", "移到第二排可重试 macOS 开关"))
+                }
+                if !native && pinned && unavailable.contains(id) {
+                    return entry(false, note: L("No menu bar button detected", "未检测到顶栏按钮"))
+                }
+                return entry(selected)
+            case .unavailable:
+                return entry(false, movable: false, note: L("Grouping is unavailable", "暂时无法收起图标"))
+            }
+        }.sorted {
+            let order = $0.name.localizedCaseInsensitiveCompare($1.name)
+            return order == .orderedSame ? $0.id < $1.id : order == .orderedAscending
+        }
+    }
+}

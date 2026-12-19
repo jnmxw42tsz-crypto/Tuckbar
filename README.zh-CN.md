@@ -3,7 +3,9 @@
 <p align="center">点一下托盘，在 Mac 菜单栏下方展开第二排图标。</p>
 <p align="center"><a href="README.md">English</a> · <strong>简体中文</strong></p>
 
-<p align="center"><strong><a href="https://github.com/jnmxw42tsz-crypto/Tuckbar/releases/download/v1.4.2/Tuckbar-1.4.2-macOS-universal.zip">下载 Tuckbar 1.4.2 通用版（ZIP）</a></strong> · <a href="https://github.com/jnmxw42tsz-crypto/Tuckbar/releases/tag/v1.4.2">预发布说明</a> · <a href="https://github.com/jnmxw42tsz-crypto/Tuckbar/releases/download/v1.4.2/Tuckbar-1.4.2-macOS-universal.zip.sha256">SHA-256 校验文件</a> · <a href="https://github.com/jnmxw42tsz-crypto/Tuckbar/archive/refs/tags/v1.4.2.zip">源码（ZIP）</a></p>
+<p align="center"><strong>Tuckbar 1.4.3 · 构建 14</strong> · <a href="https://github.com/jnmxw42tsz-crypto/Tuckbar/releases/tag/v1.4.3">预发布说明</a></p>
+<p align="center"><strong><a href="https://github.com/jnmxw42tsz-crypto/Tuckbar/releases/download/v1.4.3/Tuckbar-1.4.3-macOS-arm64.zip">下载 Apple 芯片版（ZIP）</a></strong> · <strong><a href="https://github.com/jnmxw42tsz-crypto/Tuckbar/releases/download/v1.4.3/Tuckbar-1.4.3-macOS-universal.zip">下载通用版（Intel 和 Apple 芯片）</a></strong></p>
+<p align="center"><a href="https://github.com/jnmxw42tsz-crypto/Tuckbar/releases/download/v1.4.3/Tuckbar-1.4.3-macOS-arm64.zip.sha256">Apple 芯片版校验文件</a> · <a href="https://github.com/jnmxw42tsz-crypto/Tuckbar/releases/download/v1.4.3/Tuckbar-1.4.3-macOS-universal.zip.sha256">通用版校验文件</a> · <a href="https://github.com/jnmxw42tsz-crypto/Tuckbar/releases/download/v1.4.3/Tuckbar-v1.4.3-source.zip">源码（ZIP）</a> · <a href="https://github.com/jnmxw42tsz-crypto/Tuckbar/releases/download/v1.4.3/Tuckbar-v1.4.3-source.zip.sha256">源码校验文件</a></p>
 
 ![托盘按钮下方有六个示例图标和一个设置按钮。托盘和聊天图标显示同一个示例未读数。](docs/preview.svg)
 
@@ -11,11 +13,13 @@
 
 Tuckbar 自动把多余的菜单栏图标收进一个托盘按钮。点开托盘，再点第二排里的图标，即可打开对应应用的菜单或弹窗。iStat Menus 的实时读数会保留在系统菜单栏。
 
-通用版面向 **macOS 12 Monterey 及以上版本**，包含 Apple 芯片与 Intel 两种架构的原生代码。各版本的检查范围见[兼容性记录](docs/COMPATIBILITY.md)。
+两个安装包都面向 **macOS 12 Monterey 及以上版本**。macOS 28 及以上版本暂用镜像模式，第二排可以显示图标，原图标仍会留在顶栏。各版本的实测范围见[兼容性记录](docs/COMPATIBILITY.md)。
 
 ## 安装与授权
 
-[下载 Tuckbar 1.4.2 通用版 ZIP（构建 8）](https://github.com/jnmxw42tsz-crypto/Tuckbar/releases/download/v1.4.2/Tuckbar-1.4.2-macOS-universal.zip)。解压即可得到 `Tuckbar.app`，无需安装 Xcode 或自行编译。
+使用 M 系列芯片的 Mac 推荐下载 [**Apple 芯片版**](https://github.com/jnmxw42tsz-crypto/Tuckbar/releases/download/v1.4.3/Tuckbar-1.4.3-macOS-arm64.zip)。Intel Mac 请下载 [**通用版**](https://github.com/jnmxw42tsz-crypto/Tuckbar/releases/download/v1.4.3/Tuckbar-1.4.3-macOS-universal.zip)。如果不确定芯片类型，选通用版即可。只需安装一份，无需 Rosetta 或 Xcode。
+
+如果 macOS 提醒某个 Intel 应用将无法在 macOS 28 运行，可在访达里选中应用并按 **⌘I**。旧版 Tuckbar 通用包如果勾选了「使用 Rosetta 打开」，请取消勾选。构建 14 会要求访达直接使用本机的原生版本。[查看 Apple 的提示说明和应用类型识别方法](https://support.apple.com/zh-cn/102527)。
 
 > [!IMPORTANT]
 > 此预发布版使用临时签名，尚未使用 Developer ID 签名，也未经 Apple 公证。macOS 可能会阻止打开。[查看 Apple 的安全说明](https://support.apple.com/zh-cn/102445)
@@ -30,9 +34,13 @@ Tuckbar 自动把多余的菜单栏图标收进一个托盘按钮。点开托盘
 | macOS 13 至 26，含 Tahoe | 系统设置 → 隐私与安全性 → 辅助功能 |
 | macOS 27 | 系统设置 → 隐私与安全 → 设备控制和数据访问 |
 
+**找不到托盘图标？** 如果 Tuckbar 已在运行，从「应用程序」再次打开它，点「打开第二排」。如果只看到「选项」，可以从中选择「整理图标…」添加应用，或选择「恢复隐藏」结束暂停。关闭概览窗口后，Tuckbar 会继续运行。
+
 ## 选择哪些图标留在菜单栏
 
-右击托盘，选「保留在菜单栏」。勾选某个应用后，它的原始按钮由 macOS 管理，第二排和未读总数都会排除这个应用。Tuckbar 会记住你的选择。要同时保留两个聊天应用的原始提醒，可以选「在顶栏保留 ChatGPT 和微信实时图标」。
+右击托盘，选「**整理图标…**」。把应用向右拖入第二排，向左拖回顶栏。也可以点 **＋** 或 **−**，或选中应用后按左右方向键。支持搜索应用，按 **⌘R** 可刷新。整理器只列出检测到菜单栏按钮的应用，无法单独移动的项目会标明原因。
+
+要快速保留某个应用，也可以右击托盘，选「保留在菜单栏」。勾选某个应用后，它的原始按钮由 macOS 管理，第二排和未读总数都会排除这个应用。Tuckbar 会记住你的选择。要同时保留两个聊天应用的原始提醒，可以选「在顶栏保留 ChatGPT 和微信实时图标」。
 
 **在 macOS 12 至 26 上**，Tuckbar 每次只能收起分隔线左侧一段相邻的图标。它会检查分隔线位置，并确认托盘、勾选保留的应用、系统控件和实时读数仍可用。如果你在检查期间点了托盘，检查结束后第二排会自动打开。第二排显示确认收起的按钮，以及原本就超出顶栏显示范围的可用按钮。放置失败时会恢复原图标，第二排仍保留已识别的溢出按钮。应用没有提供按钮位置时，Tuckbar 会核对应用自己报告的可见按钮列表。如果仍无法确定图标是否已在顶栏，第二排可能暂时不显示它。
 
@@ -42,7 +50,13 @@ Tuckbar 默认自动放置分隔线。右击托盘可以查看收起了几个图
 2. 按住 Command（⌘），把竖线拖到想收起的图标右侧。让 Tuckbar、勾选保留的应用、系统控件和实时读数都留在竖线右侧。
 3. 选「恢复隐藏」。日后想重新交给 Tuckbar 安排，选「自动放置分隔线」。
 
-**在 macOS 27 及以后版本上**，Tuckbar 会尝试通过[系统菜单栏的非公开接口](Sources/MenuVisibility.m)按应用收起图标。在这种**托管模式**下，你可以临时把一个应用的图标放回顶栏。如果接口不可用，第二排仍能显示支持的按钮，原图标会留在菜单栏。
+**在 macOS 27 上**，Tuckbar 会尝试通过[系统菜单栏的非公开接口](Sources/MenuVisibility.m)按应用收起图标。在这种**托管模式**下，你可以临时把一个应用的图标放回顶栏。macOS 28 及以后版本暂时使用镜像模式，直到该非公开接口完成验证，第二排仍可显示支持的按钮，原图标会留在顶栏。
+
+### 可选的 macOS 原生应用隐藏
+
+在 macOS 27 的托管模式下，右击托盘可开启「使用 macOS 原生应用隐藏」。这项实验功能只操作能确认归属的第三方应用开关，让控制中心和四圆圈分组留在顶栏。没有独立开关的应用也可能留在顶栏。实际切换和恢复开关仍待实机验证。
+
+首次开启时，Tuckbar 会请你选择控制中心偏好设置文件 `group.com.apple.controlcenter.plist`。取消选择会保留当前模式。Tuckbar 将文件访问授权和开关恢复记录保存在本机，退出或中断后可据此尝试恢复。如果提示开关待恢复，请右击托盘，选择「重试恢复菜单栏开关」或「选择控制中心偏好设置…」。无需完全磁盘访问权限。
 
 ## 常用操作
 
@@ -58,7 +72,9 @@ Tuckbar 默认自动放置分隔线。右击托盘可以查看收起了几个图
 
 ### 在顶栏临时显示一个原图标
 
-在 macOS 27 的托管模式下，1.4.2 版可以临时把一个应用的原图标放回顶栏。如果点了图标却没看到菜单，**按住 ⌥ Option 点第二排里的应用图标**，再点顶栏里出现的原图标。其他已收起的图标会继续隐藏，「保留在菜单栏」里的选择也不会改变。
+在 macOS 27 的托管模式下，**按住 ⌥ Option 点第二排里的应用图标**，即可临时把这个应用的原图标放回顶栏。再点顶栏的原图标就能操作。其他已收起的图标会继续隐藏，「保留在菜单栏」里的选择也不会改变。
+
+普通点按 WARP 或 Cockpit Tools 时，Tuckbar 会先放回原图标，核对位置和所属应用。能安全点按时，它只会尝试一次。如果看到原图标却没有弹窗，可以自己点顶栏里的原图标。macOS 28 及以后版本暂用镜像模式，可以直接点一直留在顶栏的原图标。
 
 如果应用只提供打开菜单的操作，Tuckbar 会直接尝试一次。如果应用明确表示不支持这次左击或右击，Tuckbar 会自动尝试显示原图标，接下来由你点按。原图标出现后，如果没有点按，约 12 秒后会自动收回。点按原图标后，时间会延长到约 30 秒。点其他位置、选择菜单项或重新打开第二排，都会提前收回图标。
 
@@ -80,24 +96,26 @@ Tuckbar 通过辅助功能识别按钮、读取可用的标签、图像和未读
 
 ## 常见问题
 
-- **提示系统版本过低。** 请确认打开的是「应用程序」里的通用版。Tuckbar 要求 macOS 12 或更高版本，在 macOS 12 至 26 上使用分隔线模式。
+- **提示系统版本过低或无法运行。** 请检查系统是否为 macOS 12 或更高版本，并确认打开的是「应用程序」里的新版本。Intel Mac 需要通用版。
 - **仍然提示授权。** 确认打开的是「应用程序」里的版本。先关闭再打开 Tuckbar 的辅助功能权限。若仍无效，只移除旧的 Tuckbar 条目，再添加 `/Applications/Tuckbar.app`。
 - **两排里都找不到某个图标。** 先选「显示所有项目」，检查应用自己的菜单栏图标设置。若系统提供「系统设置 → 菜单栏 → 允许在菜单栏显示」，也检查对应开关。选「恢复隐藏」可以重新识别。
 - **两排都出现同一个图标。** 在 macOS 12 至 26 上，右击托盘，选择「自动放置分隔线」。如果还有重复，选择「复制收起状态」即可取得应用与系统版本、收起结果和图标数量。无需提供截图。在更新的系统上，「第二排 · 原图标仍在顶栏」表示正在使用镜像模式。
 
 ## 从源码构建
 
-在 Mac 上准备好 Git 和较新的 Xcode 命令行工具。[下载 1.4.2 源码 ZIP](https://github.com/jnmxw42tsz-crypto/Tuckbar/archive/refs/tags/v1.4.2.zip) 并解压，或在仓库中切换到 `v1.4.2` 标签。在终端进入包含 `build.sh` 的文件夹，依次运行以下命令。
+在 Mac 上准备好 Git 和较新的 Xcode 命令行工具。下载并解压 [1.4.3 源码](https://github.com/jnmxw42tsz-crypto/Tuckbar/releases/download/v1.4.3/Tuckbar-v1.4.3-source.zip)，在终端进入包含 `build.sh` 的文件夹，依次运行以下命令。
 
 ```sh
 bash test.sh
 bash build.sh
 ```
 
-脚本使用本机的 Swift 和 Clang，不下载额外依赖，也不会替换已安装的应用。构建完成后会生成 **`build/Tuckbar.app`**。打开托盘前，可以先运行[兼容性检查](docs/COMPATIBILITY.md)。
+如需只构建 Apple 芯片版，运行 `bash build.sh --arm64-only`，生成的 `build/arm64/Tuckbar.app` 会与通用版分开存放。
+
+脚本使用本机的 Swift 和 Clang，不下载额外依赖，也不会替换已安装的应用。默认的通用版位于 **`build/Tuckbar.app`**。打开托盘前，可以先运行[兼容性检查](docs/COMPATIBILITY.md)。
 
 ## 开发与许可
 
-[贡献指南](CONTRIBUTING.md) · [兼容性记录](docs/COMPATIBILITY.md) · [验证记录](docs/VALIDATION.md) · [发布流程](docs/RELEASING.md)
+[贡献指南](CONTRIBUTING.md) · [兼容性记录](docs/COMPATIBILITY.md) · [1.3 验证记录](docs/VALIDATION.md) · [发布流程](docs/RELEASING.md)
 
 Tuckbar 的代码和自制图标采用 [MIT 许可证](LICENSE)，构建出的应用也附有许可证副本。其他应用的图案从本机读取，相应权利归各自所有者。

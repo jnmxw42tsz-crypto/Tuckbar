@@ -9,6 +9,12 @@ enum BarMode: String {
     static func select(majorVersion: Int, hostSupported: @autoclosure () -> Bool) -> Self {
         guard majorVersion >= 12 else { return .unavailable }
         guard majorVersion >= 27 else { return .classic }
+        // The private MenuBarClientCore interface is only verified through
+        // macOS 27. On a newer system, avoid loading an untested private
+        // framework during process startup. Mirror mode keeps the second row
+        // available and leaves the original menu bar untouched until the
+        // host contract is explicitly verified for that system version.
+        guard majorVersion == 27 else { return .mirror }
         return hostSupported() ? .hosted : .mirror
     }
 }
