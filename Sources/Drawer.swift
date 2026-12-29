@@ -4,6 +4,12 @@ import AppKit
 private final class MenuRowPanel: NSPanel {
     override var canBecomeKey: Bool { !ignoresMouseEvents }
     override var canBecomeMain: Bool { false }
+    var handleKey: ((NSEvent) -> Bool)?
+
+    override func sendEvent(_ event: NSEvent) {
+        if isKeyWindow, event.type == .keyDown, handleKey?(event) == true { return }
+        super.sendEvent(event)
+    }
 }
 
 /// A narrow position indicator in the margin below the buttons.
@@ -96,7 +102,7 @@ private final class RowButton: NSButton {
     var isSystemItem = false
     private(set) var reveal: (() -> Void)?
     private var revealHelp: String?
-    var focusChanged: ((RowButton) -> Void)?
+    let searchName: String
     var keyboardSelection = false { didSet { needsDisplay = true } }
     private var hovering = false {
         didSet {
@@ -118,6 +124,15 @@ private final class RowButton: NSButton {
     init(image: NSImage, title: String, ordinal: Int? = nil, isApplicationIcon: Bool = false, options: Bool = false) {
         originalTitle = title
         originalImage = image
+        if options {
+            searchName = ""
+        } else {
+            // ItemPresentation appends the ordinal and any status detail.
+            // Never search live accessibility labels, tooltips or counts.
+            var name = title.components(separatedBy: " · ").first ?? title
+            if let ordinal, name.hasSuffix(" \(ordinal)") { name.removeLast(" \(ordinal)".count) }
+            searchName = Self.fold(name)
+        }
         if options {
             originalSize = NSSize(width: 16, height: 16)
         } else if isApplicationIcon {
@@ -160,6 +175,10 @@ private final class RowButton: NSButton {
     }
 
     required init?(coder: NSCoder) { nil }
+
+    static func fold(_ name: String) -> String {
+        name.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: .current)
+    }
 
     private func placeIcon(_ size: NSSize) {
         let x = bounds.midX - size.width / 2 + (unread == nil ? 0 : -2)
@@ -247,10 +266,9 @@ private final class RowButton: NSButton {
         tracking = region
     }
 
-    override func mouseEntered(with event: NSEvent) {
-        hovering = true
-        focusChanged?(self)
-    }
+    // Scrolling the selection into view can move another button under a
+    // stationary pointer. Hover affects only drawing and tooltip text.
+    override func mouseEntered(with event: NSEvent) { hovering = true }
     override func mouseExited(with event: NSEvent) { hovering = false }
     override func rightMouseDown(with event: NSEvent) { (context ?? activate)() }
 
@@ -300,12 +318,15 @@ final class Drawer {
     private let panel = MenuRowPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
                                      backing: .buffered, defer: false)
     private var buttons: [RowButton] = []
+    private var rowVersion = 0
     private var badgeTargets: [String: RowButton] = [:]
     private var owners: [String] = []
     private var groupIndices: [String: [Int]] = [:]
     private var artwork: [Int: StatusArtwork] = [:]
     private var counts: [String: String] = [:]
     private var highlighted: Int?
+    // Reconstruct the prefix from the selected app. Never store typed text.
+    private var typeAhead: (length: Int, time: TimeInterval)?
     private var monitorsOutsideClicks = true
     private var globalMonitor: Any?
     private var localMonitor: Any?
@@ -328,13 +349,14 @@ final class Drawer {
         panel.setAccessibilityLabel(L("Tuckbar menu bar", "Tuckbar 菜单栏"))
         panel.identifier = NSUserInterfaceItemIdentifier("TuckbarDrawer")
         panel.title = "Tuckbar"
+        panel.handleKey = { [weak self] event in self?.handleKey(event) == true }
     }
 
     func show(_ entries: [DrawerEntry], below anchor: BarAnchor,
               open: @escaping (MenuItemRef, Bool) -> Void,
               options: @escaping (NSButton) -> Void,
               reveal: ((MenuItemRef) -> Void)? = nil) {
-        if isVisible { close() }
+        close()
         self.anchor = anchor
         let content = makeContent(entries, widthLimit: anchor.screen.frame.width - 16,
                                   open: open, options: options, reveal: reveal)
@@ -404,6 +426,10 @@ final class Drawer {
     }
 
     func close() {
+        // Every installed row has at least the options button. The panel
+        // itself can have a default content view even before the first show.
+        guard !buttons.isEmpty else { return }
+        rowVersion &+= 1
         if let monitor = globalMonitor { NSEvent.removeMonitor(monitor) }
         if let monitor = localMonitor { NSEvent.removeMonitor(monitor) }
         globalMonitor = nil
@@ -417,6 +443,7 @@ final class Drawer {
         artwork.removeAll()
         counts.removeAll()
         highlighted = nil
+        typeAhead = nil
         anchor = nil
         didClose?()
     }
@@ -425,6 +452,8 @@ final class Drawer {
                              open: @escaping (MenuItemRef, Bool) -> Void,
                              options: @escaping (NSButton) -> Void,
                              reveal: ((MenuItemRef) -> Void)? = nil) -> NSView {
+        // AppKit can retain a button and its actions after the drawer closes.
+        let isCurrent = { [weak self, rowVersion] in self?.rowVersion == rowVersion }
         let gap: CGFloat = 2
         let pitch: CGFloat = 38
         let itemWidth = pitch * CGFloat(entries.count) - gap
@@ -449,14 +478,15 @@ final class Drawer {
             groupIndices[entry.item.bundleID, default: []].append(index)
             if badgeTargets[entry.item.bundleID] == nil { badgeTargets[entry.item.bundleID] = button }
             button.setFrameOrigin(NSPoint(x: CGFloat(index) * pitch, y: 0))
-            button.activate = { open(entry.item, false) }
-            button.context = { open(entry.item, true) }
+            button.activate = { if isCurrent() { open(entry.item, false) } }
+            button.context = { if isCurrent() { open(entry.item, true) } }
             button.isSystemItem = entry.item.isSystem
             if let reveal {
                 // System items use the same gesture for an explanation only.
-                button.enableReveal(showHelp: !button.isSystemItem && entry.ordinal == nil) { reveal(entry.item) }
+                button.enableReveal(showHelp: !button.isSystemItem && entry.ordinal == nil) {
+                    if isCurrent() { reveal(entry.item) }
+                }
             }
-            button.focusChanged = { [weak self] _ in self?.highlight(nil) }
             icons.addSubview(button)
             buttons.append(button)
         }
@@ -479,9 +509,8 @@ final class Drawer {
                                  title: L("Tuckbar options", "Tuckbar 选项"), options: true)
         settings.setFrameOrigin(NSPoint(x: size.width - 41, y: 5))
         settings.activate = { [weak settings] in
-            if let settings { options(settings) }
+            if let settings, isCurrent() { options(settings) }
         }
-        settings.focusChanged = { [weak self] _ in self?.highlight(nil) }
         buttons.append(settings)
         canvas.addSubview(settings)
         #if canImport(AppKit, _version: 2685)
@@ -503,39 +532,77 @@ final class Drawer {
         return effect
     }
 
-    private func highlight(_ index: Int?) {
+    private func highlight(_ index: Int) {
+        typeAhead = nil
         if let previous = highlighted { buttons[previous].keyboardSelection = false }
         highlighted = index
-        if let index {
-            let button = buttons[index]
-            button.keyboardSelection = true
-            button.scrollToVisible(button.bounds)
-            // Our custom arrow and Tab handling bypasses AppKit's key-view loop.
-            if panel.firstResponder !== button, panel.makeFirstResponder(button),
-               panel.firstResponder === button, panel.isKeyWindow {
-                NSAccessibility.post(element: button, notification: .focusedUIElementChanged)
-            }
-        } else if panel.firstResponder is RowButton {
-            panel.makeFirstResponder(nil)
+        let button = buttons[index]
+        button.keyboardSelection = true
+        button.scrollToVisible(button.bounds)
+        // Our custom arrow and Tab handling bypasses AppKit's key-view loop.
+        if panel.firstResponder !== button, panel.makeFirstResponder(button),
+           panel.firstResponder === button, panel.isKeyWindow {
+            NSAccessibility.post(element: button, notification: .focusedUIElementChanged)
         }
     }
 
-    private func handleKey(_ event: NSEvent) -> Bool {
-        guard !buttons.isEmpty else { return false }
-        if !event.modifierFlags.intersection([.command, .control, .option]).isEmpty {
-            guard [36, 49, 76].contains(event.keyCode) else { return false }
-            return buttons[highlighted ?? 0].revealIfRequested(event)
+    private func selectByName(_ event: NSEvent) -> Bool {
+        guard let text = event.characters, !text.isEmpty,
+              text.allSatisfy({ $0.isLetter || $0.isNumber }) else { return false }
+        guard !event.isARepeat else { return true }
+        let fragment = RowButton.fold(text)
+        guard !fragment.isEmpty else { return false }
+        var prefix = ""
+        if let typeAhead, let highlighted, (0..<0.8).contains(event.timestamp - typeAhead.time) {
+            prefix = String(buttons[highlighted].searchName.prefix(typeAhead.length))
         }
+        // Repeat a single letter to cycle matches. More letters narrow the
+        // existing selection first, then continue around the row.
+        if prefix == fragment, fragment.count == 1 { prefix = "" }
+        let query = prefix + fragment
+        let start = highlighted.map { prefix.isEmpty ? $0 + 1 : $0 } ?? 0
+        typeAhead = nil
+        for offset in buttons.indices {
+            let index = (start + offset) % buttons.count
+            let button = buttons[index]
+            guard !button.isSystemItem, button.searchName.hasPrefix(query) else { continue }
+            highlight(index)
+            typeAhead = (query.count, event.timestamp)
+            break
+        }
+        return true
+    }
+
+    private func handleKey(_ event: NSEvent) -> Bool {
+        guard event.type == .keyDown, event.window === panel, !buttons.isEmpty else { return false }
+        let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        guard modifiers.isDisjoint(with: [.command, .control]) else { return false }
+        // AppKit can move focus without our arrow or Tab handler. Honor
+        // only a responder belonging to this row, never the hovered button.
+        if let focused = panel.firstResponder as? RowButton,
+           let index = buttons.firstIndex(where: { $0 === focused }), highlighted != index {
+            highlight(index)
+        }
+        if modifiers.contains(.option) {
+            guard [36, 49, 76].contains(event.keyCode) else { return false }
+            // Consume an unavailable reveal too. Passing Option+Space on
+            // to a focused NSButton could turn it into a normal click.
+            if !event.isARepeat { _ = buttons[highlighted ?? 0].revealIfRequested(event) }
+            return true
+        }
+        if selectByName(event) { return true }
         switch event.keyCode {
         case 53:
             close()
+        case 115, 119:
+            highlight(event.keyCode == 115 ? 0 : max(0, owners.count - 1))
         case 123, 124, 48:
             let reverse = event.keyCode == 123 || (event.keyCode == 48 && event.modifierFlags.contains(.shift))
             let count = buttons.count
             let initial = highlighted ?? (reverse ? 0 : -1)
             highlight((initial + (reverse ? -1 : 1) + count) % count)
         case 36, 49, 76:
-            buttons[highlighted ?? 0].activate()
+            if modifiers.isEmpty && !event.isARepeat { buttons[highlighted ?? 0].activate() }
         default:
             return false
         }
@@ -553,11 +620,8 @@ final class Drawer {
         globalMonitor = NSEvent.addGlobalMonitorForEvents(matching: clicks) { [weak self] _ in
             self?.outsideClick(at: NSEvent.mouseLocation)
         }
-        localMonitor = NSEvent.addLocalMonitorForEvents(matching: clicks.union(.keyDown)) { [weak self] event in
+        localMonitor = NSEvent.addLocalMonitorForEvents(matching: clicks) { [weak self] event in
             guard let self else { return event }
-            if event.type == .keyDown {
-                return self.handleKey(event) ? nil : event
-            }
             if event.window !== self.panel {
                 self.outsideClick(at: NSEvent.mouseLocation)
             }

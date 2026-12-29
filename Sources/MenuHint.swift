@@ -52,6 +52,11 @@ final class MenuHint {
                   "系统暂时未能收回临时图标，Tuckbar 会自动重试。"), below: anchor)
     }
 
+    func showShortcutUnavailable(below anchor: BarAnchor) {
+        present(L("Couldn’t enable ⌃⌥⌘T. Another app may already use that shortcut.",
+                  "无法启用 ⌃⌥⌘T，其他应用可能已占用这个快捷键。"), below: anchor)
+    }
+
     private func present(_ text: String, below anchor: BarAnchor) {
         let label = NSTextField(wrappingLabelWithString: text)
         label.font = .systemFont(ofSize: 13, weight: .medium)

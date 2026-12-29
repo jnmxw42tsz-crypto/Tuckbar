@@ -5,8 +5,28 @@ enum SetupPage {
     case permission
     case failure(String)
     case unsupported
-    case overview([NSImage], bartenderRunning: Bool, paused: Bool = false,
-                  compatibilityNote: String? = nil, discovering: Bool = false)
+    case overview(OverviewState)
+}
+
+enum OverviewAction { case openRow, organize, resume, options }
+
+struct OverviewState: Equatable {
+    enum Phase { case discovering, ready, paused, recovery }
+    let phase: Phase
+    let icons: [NSImage]
+    let bartenderRunning: Bool
+    let note: String?
+
+    var canOpen: Bool { phase == .discovering || (phase == .ready && !icons.isEmpty) }
+
+    func accepts(_ action: OverviewAction) -> Bool {
+        switch action {
+        case .openRow: return canOpen
+        case .organize: return phase == .paused || phase == .ready
+        case .resume: return phase == .paused
+        case .options: return true
+        }
+    }
 }
 
 private final class SetupPanel: NSWindow {
@@ -37,18 +57,16 @@ final class SetupWindow: NSObject, NSWindowDelegate {
     private let onAuthorize: () -> Void
     private let onRetry: () -> Void
     private let onQuit: () -> Void
-    private let onOptions: () -> Void
-    private let onOpenRow: () -> Void
+    private let onOverview: (OverviewAction) -> Void
 
     init(onCancel: @escaping () -> Void, onAuthorize: @escaping () -> Void,
          onRetry: @escaping () -> Void, onQuit: @escaping () -> Void,
-         onOptions: @escaping () -> Void, onOpenRow: @escaping () -> Void) {
+         onOverview: @escaping (OverviewAction) -> Void) {
         self.onCancel = onCancel
         self.onAuthorize = onAuthorize
         self.onRetry = onRetry
         self.onQuit = onQuit
-        self.onOptions = onOptions
-        self.onOpenRow = onOpenRow
+        self.onOverview = onOverview
         super.init()
         window.title = "Tuckbar"
         window.titlebarAppearsTransparent = true
@@ -58,14 +76,27 @@ final class SetupWindow: NSObject, NSWindowDelegate {
     }
 
     var isVisible: Bool { window.isVisible || window.isMiniaturized }
-    private(set) var isOverview = false
+    private var overview: OverviewState?
+    var isOverview: Bool { overview != nil }
 
     func present(_ page: SetupPage) {
-        if case .overview = page { isOverview = true } else { isOverview = false }
+        render(page)
+        bringForward()
+    }
+
+    /// Background discovery can finish while this window is minimized or
+    /// another application is frontmost. Update in place without activating.
+    func updateOverview(_ next: OverviewState) {
+        guard isVisible, let overview, overview != next else { return }
+        render(.overview(next))
+    }
+
+    private func render(_ page: SetupPage) {
+        if case let .overview(state) = page { overview = state } else { overview = nil }
         let host = NSHostingView(rootView: SetupContent(
             page: page, onCancel: { [weak self] in self?.cancel() },
             onAuthorize: onAuthorize, onRetry: onRetry, onQuit: onQuit,
-            onOptions: onOptions, onOpenRow: onOpenRow
+            onOverview: onOverview
         ))
         let size = host.fittingSize
         if #available(macOS 13, *) { host.sizingOptions = [] }
@@ -80,7 +111,6 @@ final class SetupWindow: NSObject, NSWindowDelegate {
         } else {
             window.center()
         }
-        bringForward()
     }
 
     func bringForward() {
@@ -91,7 +121,7 @@ final class SetupWindow: NSObject, NSWindowDelegate {
     }
 
     func dismiss() {
-        isOverview = false
+        overview = nil
         window.close()
     }
 
@@ -114,8 +144,7 @@ private struct SetupContent: View {
     let onAuthorize: () -> Void
     let onRetry: () -> Void
     let onQuit: () -> Void
-    let onOptions: () -> Void
-    let onOpenRow: () -> Void
+    let onOverview: (OverviewAction) -> Void
 
     private var permissionPath: String {
         let major = ProcessInfo.processInfo.operatingSystemVersion.majorVersion
@@ -155,43 +184,32 @@ private struct SetupContent: View {
                             ? L("Open System Settings", "打开系统设置") : L("Open System Preferences", "打开系统偏好设置"),
                             action: onAuthorize)
                 }
-            case let .overview(icons, bartenderRunning, paused, compatibilityNote, discovering):
-                let canOpen = !paused && (discovering || !icons.isEmpty)
-                if paused {
+            case let .overview(state):
+                switch state.phase {
+                case .recovery:
+                    heading(L("Some icons need attention", "部分图标待恢复"),
+                            L("Open Options to retry recovery or choose the Control Center preferences file again.",
+                              "打开“选项”以重试恢复，或重新选择控制中心偏好设置文件。"))
+                case .paused:
                     heading(L("Automatic hiding is paused", "已暂停自动收起图标"),
-                            L("Choose Resume Hiding in Options to use the second row again.",
-                              "在“选项”中选择“恢复隐藏”即可再次使用第二排。"))
-                } else if discovering && icons.isEmpty {
+                            L("Resume hiding to use the second row again.", "点“恢复隐藏”即可再次使用第二排。"))
+                case .discovering:
                     heading(L("Finding menu bar icons", "正在查找菜单栏图标"),
                             L("Choose Open Row to show the icons as soon as they’re ready.",
                               "点“打开第二排”，查找完成后会自动展开。"))
-                } else {
-                    heading(L("Your menu bar icons", "自动收起菜单栏图标"),
-                            icons.isEmpty
-                            ? L("The second row is empty. Choose Organize Icons in Options to add apps.",
-                                "第二排暂时是空的。可在“选项”中选择“整理图标”来添加应用。")
-                            : L("Click the three dots above a tray in the menu bar, or open the second row here.",
-                                "点按顶栏里带三个点的托盘图标，\n或直接在这里打开第二排。"))
-                    if !icons.isEmpty { TrayPreview(icons: icons) }
+                case .ready where state.icons.isEmpty:
+                    heading(L("Your second row is empty", "第二排暂时是空的"),
+                            L("Choose Organize Icons to see which apps can move here.",
+                              "点“整理图标”，查看哪些应用可以放进第二排。"))
+                case .ready:
+                    heading(L("Your second row", "菜单栏第二排"),
+                            L("Click the tray in the menu bar or press Return to open the row here.",
+                              "点顶栏里的托盘图标，或在此按回车键打开第二排。"))
+                    TrayPreview(icons: state.icons)
                 }
-                if let compatibilityNote { explanation(compatibilityNote) }
-                if bartenderRunning { BartenderNotice() }
-                HStack(spacing: 8) {
-                    quitButton
-                    Spacer(minLength: 4)
-                    if canOpen {
-                        Button(action: onOptions) {
-                            Image(systemName: "slider.horizontal.3")
-                        }
-                        .accessibilityLabel(Text(L("Tuckbar options", "Tuckbar 选项")))
-                        .help(L("Tuckbar options", "Tuckbar 选项"))
-                        Button(L("Open Row", "打开第二排"), action: onOpenRow)
-                            .accessibilityIdentifier("TuckbarOpenRow")
-                    } else {
-                        Button(L("Options", "选项"), action: onOptions)
-                    }
-                    primary(L("Done", "完成"), action: onCancel)
-                }
+                if let note = state.note, state.phase != .recovery { explanation(note) }
+                if state.bartenderRunning { BartenderNotice() }
+                overviewButtons(state)
             case let .failure(details):
                 heading(L("Couldn’t organize the menu bar", "无法整理菜单栏"), details)
                 HStack(spacing: 10) {
@@ -209,9 +227,39 @@ private struct SetupContent: View {
         .padding(.horizontal, 24)
         .padding(.top, 10)
         .padding(.bottom, 22)
-        .frame(width: 432)
+        .frame(width: 460)
         .fixedSize()
         .background(Color(nsColor: .windowBackgroundColor))
+    }
+
+    private func overviewButtons(_ state: OverviewState) -> some View {
+        HStack(spacing: 8) {
+            if state.phase != .recovery {
+                Button { onOverview(.options) } label: {
+                    Image(systemName: "slider.horizontal.3")
+                }
+                .accessibilityLabel(Text(L("Tuckbar options", "Tuckbar 选项")))
+                .help(L("Tuckbar options", "Tuckbar 选项"))
+                if state.phase == .paused || (state.phase == .ready && !state.icons.isEmpty) {
+                    Button(L("Organize Icons…", "整理图标…")) { onOverview(.organize) }
+                        .keyboardShortcut("i", modifiers: .command)
+                        .accessibilityIdentifier("TuckbarOrganize")
+                }
+            }
+            Spacer(minLength: 4)
+            Button(L("Done", "完成"), action: onCancel)
+            if state.canOpen {
+                primary(L("Open Row", "打开第二排")) { onOverview(.openRow) }
+                    .accessibilityIdentifier("TuckbarOpenRow")
+            } else if state.phase == .paused {
+                primary(L("Resume Hiding", "恢复隐藏")) { onOverview(.resume) }
+            } else if state.phase == .recovery {
+                primary(L("Options", "选项")) { onOverview(.options) }
+            } else {
+                primary(L("Organize Icons…", "整理图标…")) { onOverview(.organize) }
+                    .accessibilityIdentifier("TuckbarOrganize")
+            }
+        }
     }
 
     private func heading(_ title: String, _ subtitle: String) -> some View {

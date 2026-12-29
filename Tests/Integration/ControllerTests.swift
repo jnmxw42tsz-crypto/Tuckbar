@@ -710,9 +710,9 @@ private extension AppController {
 
     func runControllerChecks(_ trial: ControllerTrial, urls: [URL]) async throws {
         try await awaitController("Initial discovery") { self.phase == .ready }
+        // A passive drawer ignores both clicks and shortcuts. Leave the
+        // installed action intact so button repair won't re-enable it.
         drawer.prepareForTesting()
-        status.button?.action = nil
-        status.button?.isEnabled = false
         NSWorkspace.shared.notificationCenter.removeObserver(
             self, name: NSWorkspace.didActivateApplicationNotification, object: nil
         )

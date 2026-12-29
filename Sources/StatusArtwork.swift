@@ -239,7 +239,8 @@ struct ArtworkFrame {
           previous: ArtworkFrame? = nil) {
         self.owner = owner
         self.data = data
-        let label = ArtworkMark.dot(in: buttonLabels + imageLabels, owner: owner)
+        let labels = buttonLabels + imageLabels
+        let label = ArtworkMark.dot(in: labels, owner: owner)
         guard let data else {
             guard let label else { return nil }
             bitmap = nil
@@ -248,6 +249,10 @@ struct ArtworkFrame {
         }
         let cached = previous?.owner == owner && previous?.data == data
         guard let decoded = cached ? previous?.bitmap : StatusBitmap(data, owner: owner) else { return nil }
+        // A clear or conflicting label can arrive before the app redraws.
+        // Hiding just the mark would leave the old disk in the image.
+        if let dot = decoded.coloredDot, label != dot,
+           !ArtworkMark.permitsAlternateArtwork(after: labels) { return nil }
         bitmap = decoded
         // A filled disk contains no digits. A newer positive count must
         // replace it even if the image label has not caught up yet.

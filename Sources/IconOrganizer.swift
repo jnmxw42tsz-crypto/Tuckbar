@@ -1,7 +1,7 @@
 import AppKit
 
 @MainActor
-final class IconOrganizer: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSWindowDelegate {
+final class IconOrganizer: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSSearchFieldDelegate, NSWindowDelegate {
     struct Entry {
         let id: String
         let name: String
@@ -21,11 +21,10 @@ final class IconOrganizer: NSObject, NSTableViewDataSource, NSTableViewDelegate,
     private let drawer = Column(drawer: true)
     private var entries: [Entry] = []
     private var movableIDs = Set<String>()
-    private var pendingFocus: String?
+    private var firstClick: Entry?
     private static let pasteboardType = NSPasteboard.PasteboardType("local.tuckbar.MenuDrawer.organizer")
     private struct Drag {
-        let id: String
-        let fromDrawer: Bool
+        let entry: Entry
         let token = UUID().uuidString
     }
     private var drag: Drag?
@@ -40,15 +39,23 @@ final class IconOrganizer: NSObject, NSTableViewDataSource, NSTableViewDelegate,
         window.delegate = self
         window.onFind = { [weak self] in self?.search.selectText(nil) }
         window.onRefresh = refresh
+        window.onEscape = { [weak self] in
+            guard let self, !self.search.stringValue.isEmpty else { return false }
+            self.search.stringValue = ""
+            self.filterChanged()
+            return true
+        }
         let content = window.contentView!
         let hint = NSTextField(wrappingLabelWithString:
-            L("Drag right to add to the second row, left to remove. Or use ← and →.",
-              "向右拖入第二排，向左拖出。也可选中应用后按 ← 或 → 键。"))
+            L("Drag right to add, left to remove. Double-click or use ← →.",
+              "向右拖入第二排，向左拖出。也可双击应用或按 ← →。"))
         hint.textColor = .secondaryLabelColor
         hint.font = .systemFont(ofSize: 13)
         hint.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         search.placeholderString = L("Find an app", "搜索应用")
         search.setAccessibilityLabel(search.placeholderString)
+        search.toolTip = L("Find an app (⌘F). Press Return to select a result.", "搜索应用 (⌘F)，按回车键选中搜索结果。")
+        search.delegate = self
         search.target = self
         search.action = #selector(filterChanged)
         search.sendsSearchStringImmediately = true
@@ -63,6 +70,10 @@ final class IconOrganizer: NSObject, NSTableViewDataSource, NSTableViewDelegate,
             table.registerForDraggedTypes([Self.pasteboardType])
             table.setDraggingSourceOperationMask(.move, forLocal: true)
             table.setDraggingSourceOperationMask([], forLocal: false)
+            table.onClick = { [weak self, weak column] row, count in
+                guard let self, let column else { return }
+                self.click(in: column, row: row, count: count)
+            }
             table.onMove = { [weak self, weak column] in
                 guard let self, let column, let entry = column.selectedEntry else { return false }
                 return self.requestMove(entry.id, toDrawer: !column.drawer)
@@ -108,14 +119,14 @@ final class IconOrganizer: NSObject, NSTableViewDataSource, NSTableViewDelegate,
     }
 
     func close() {
-        cancelDrag()
-        pendingFocus = nil
+        cancelGesture()
         window.close()
     }
 
     func windowWillClose(_ notification: Notification) {
-        cancelDrag()
-        pendingFocus = nil
+        cancelGesture()
+        bar.table.deselectAll(nil)
+        drawer.table.deselectAll(nil)
     }
 
     func update(_ entries: [Entry]) {
@@ -126,48 +137,84 @@ final class IconOrganizer: NSObject, NSTableViewDataSource, NSTableViewDelegate,
             guard entry.movable, !entry.id.isEmpty, grouped[entry.id.lowercased()]?.count == 1 else { return nil }
             return entry.id
         })
-        if let drag {
-            let source = self.entries.first { $0.id == drag.id }
-            let valid = movableIDs.contains(drag.id) && entries.contains {
-                $0.id == drag.id && $0.name == source?.name && $0.inDrawer == drag.fromDrawer
+        func stillMovable(_ source: Entry) -> Bool {
+            movableIDs.contains(source.id) && entries.contains {
+                $0.id == source.id && $0.name == source.name && $0.inDrawer == source.inDrawer
             }
-            if !valid { cancelDrag() }
         }
+        if let drag, !stillMovable(drag.entry) { cancelGesture() }
+        if let firstClick, !stillMovable(firstClick) { self.firstClick = nil }
         self.entries = entries
         reloadColumns()
     }
 
     @objc private func filterChanged() {
-        cancelDrag()
-        pendingFocus = nil
-        reloadColumns()
+        cancelGesture()
+        reloadColumns(revealSelection: true)
+    }
+
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+        guard control === search, !textView.hasMarkedText(),
+              selector == #selector(NSResponder.insertNewline(_:)) || selector == #selector(NSResponder.moveDown(_:))
+        else { return false }
+        // Select a result without changing its placement. Prefer a movable
+        // match even when the first column contains only locked items.
+        let columns = [bar, drawer]
+        let movable = { (entry: Entry) in self.movableIDs.contains(entry.id) }
+        if let column = columns.first(where: { $0.rows.contains(where: movable) }) ??
+            columns.first(where: { !$0.rows.isEmpty }) {
+            let index = column.rows.firstIndex(where: movable) ?? 0
+            window.makeFirstResponder(column.table)
+            column.table.selectRowIndexes([index], byExtendingSelection: false)
+            column.table.scrollRowToVisible(index)
+        }
+        return true
     }
 
     @objc private func refreshItems() { refresh() }
 
-    private func reloadColumns() {
+    private func reloadColumns(revealSelection: Bool = false) {
         let query = search.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let matches = entries.filter { query.isEmpty || $0.name.localizedStandardContains(query) ||
+            $0.id.localizedStandardContains(query) }
+        let emptyText: String
+        if matches.contains(where: { movableIDs.contains($0.id) }) {
+            // A search can empty the destination. Keep that side visibly
+            // available for a drop while the other side has movable results.
+            emptyText = L("Drag an app here", "将应用拖到这里")
+        } else {
+            emptyText = query.isEmpty ? L("No apps here", "暂无应用") : L("No matching apps", "没有匹配的应用")
+        }
+        // A move may first produce a locked row in its original column.
+        // Track the current selection by ID across every snapshot, so a
+        // later commit follows it only if the user hasn't selected another.
+        let selected = bar.selectedEntry ?? drawer.selectedEntry
         for column in [bar, drawer] {
-            let all = entries.filter { $0.inDrawer == column.drawer }
-            let shown = all.filter { query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) ||
-                $0.id.localizedCaseInsensitiveContains(query) }
-            let selected = column.selectedEntry?.id
+            let total = entries.filter { $0.inDrawer == column.drawer }.count
+            let shown = matches.filter { $0.inDrawer == column.drawer }
             column.rows = shown
-            column.count.stringValue = shown.count == all.count ? "\(all.count)" : "\(shown.count) / \(all.count)"
-            column.empty.stringValue = all.isEmpty
-                ? L("Drag an app here", "将应用拖到这里") : L("No matching apps", "没有匹配的应用")
+            column.count.stringValue = shown.count == total ? "\(total)" : "\(shown.count) / \(total)"
+            column.count.setAccessibilityLabel(L("Showing \(shown.count) of \(total) apps",
+                                                 "共 \(total) 个应用，显示 \(shown.count) 个"))
+            column.empty.stringValue = emptyText
             column.empty.isHidden = !shown.isEmpty
             column.table.reloadData()
-            let target = pendingFocus ?? selected
-            if let target, let index = shown.firstIndex(where: { $0.id == target }) {
+            if let selected, let index = shown.firstIndex(where: { $0.id == selected.id }) {
                 column.table.selectRowIndexes([index], byExtendingSelection: false)
-                if pendingFocus != nil {
+                if revealSelection || selected.inDrawer != column.drawer {
                     column.table.scrollRowToVisible(index)
-                    if window.isKeyWindow { window.makeFirstResponder(column.table) }
+                }
+                if selected.inDrawer != column.drawer {
+                    let source = selected.inDrawer ? drawer : bar
+                    if window.firstResponder === source.table { window.makeFirstResponder(column.table) }
                 }
             } else { column.table.deselectAll(nil) }
         }
-        pendingFocus = nil
+    }
+
+    func tableViewSelectionDidChange(_ notification: Notification) {
+        guard let table = notification.object as? NSTableView, table.selectedRow >= 0 else { return }
+        (table === bar.table ? drawer : bar).table.deselectAll(nil)
     }
 
     private func column(for table: NSTableView) -> Column? {
@@ -176,12 +223,27 @@ final class IconOrganizer: NSObject, NSTableViewDataSource, NSTableViewDelegate,
         return nil
     }
 
+    // AppKit's row index may now belong to a different app. Require the
+    // same movable entry on both clicks and ignore later clicks in a burst.
+    private func click(in column: Column, row: Int, count: Int) {
+        let previous = firstClick
+        firstClick = nil
+        guard column.rows.indices.contains(row) else { return }
+        let entry = column.rows[row]
+        guard movableIDs.contains(entry.id) else { return }
+        if count == 1 { firstClick = entry }
+        if count == 2, previous?.id == entry.id, previous?.inDrawer == column.drawer {
+            requestMove(entry.id, toDrawer: !column.drawer)
+        }
+    }
+
     @discardableResult
     private func requestMove(_ id: String, toDrawer: Bool) -> Bool {
-        guard movableIDs.contains(id),
-              let entry = entries.first(where: { $0.id == id }), entry.inDrawer != toDrawer else { return false }
-        cancelDrag()
-        pendingFocus = id
+        let source = toDrawer ? bar : drawer
+        guard movableIDs.contains(id), let index = source.rows.firstIndex(where: { $0.id == id }) else { return false }
+        cancelGesture()
+        source.table.selectRowIndexes([index], byExtendingSelection: false)
+        if window.isKeyWindow { window.makeFirstResponder(source.table) }
         move(id, toDrawer)
         return true
     }
@@ -201,18 +263,20 @@ final class IconOrganizer: NSObject, NSTableViewDataSource, NSTableViewDelegate,
     }
 
     func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int) -> NSPasteboardWriting? {
+        cancelGesture()
         guard let column = column(for: tableView), column.rows.indices.contains(row) else { return nil }
         let entry = column.rows[row]
         guard movableIDs.contains(entry.id) else { return nil }
-        let transaction = Drag(id: entry.id, fromDrawer: column.drawer)
+        let transaction = Drag(entry: entry)
         let item = NSPasteboardItem()
         guard item.setString(transaction.token, forType: Self.pasteboardType) else { return nil }
         drag = transaction
         return item
     }
 
-    private func cancelDrag() {
+    private func cancelGesture() {
         drag = nil
+        firstClick = nil
         bar.targeted = false
         drawer.targeted = false
     }
@@ -220,8 +284,8 @@ final class IconOrganizer: NSObject, NSTableViewDataSource, NSTableViewDelegate,
     private func destination(_ table: NSTableView, source: Any?, token: String?) -> Column? {
         guard let drag, drag.token == token, let origin = source as? NSTableView,
               let from = column(for: origin), let to = column(for: table),
-              from.drawer == drag.fromDrawer, from !== to, movableIDs.contains(drag.id),
-              from.rows.contains(where: { $0.id == drag.id }) else { return nil }
+              from.drawer == drag.entry.inDrawer, from !== to, movableIDs.contains(drag.entry.id),
+              from.rows.contains(where: { $0.id == drag.entry.id }) else { return nil }
         return to
     }
 
@@ -235,7 +299,10 @@ final class IconOrganizer: NSObject, NSTableViewDataSource, NSTableViewDelegate,
 
     func tableView(_ tableView: NSTableView, validateDrop info: NSDraggingInfo,
                    proposedRow row: Int, proposedDropOperation dropOperation: NSTableView.DropOperation) -> NSDragOperation {
-        guard let to = destination(tableView, source: info.draggingSource, token: dropToken(info)) else { return [] }
+        guard let to = destination(tableView, source: info.draggingSource, token: dropToken(info)) else {
+            column(for: tableView)?.targeted = false
+            return []
+        }
         tableView.setDropRow(-1, dropOperation: .on)
         to.targeted = true
         return .move
@@ -243,7 +310,7 @@ final class IconOrganizer: NSObject, NSTableViewDataSource, NSTableViewDelegate,
 
     private func accept(_ table: NSTableView, source: Any?, token: String?) -> Bool {
         guard let to = destination(table, source: source, token: token), let drag else { return false }
-        return requestMove(drag.id, toDrawer: to.drawer)
+        return requestMove(drag.entry.id, toDrawer: to.drawer)
     }
 
     func tableView(_ tableView: NSTableView, acceptDrop info: NSDraggingInfo, row: Int,
@@ -252,7 +319,7 @@ final class IconOrganizer: NSObject, NSTableViewDataSource, NSTableViewDelegate,
     }
 
     func tableView(_ tableView: NSTableView, draggingSession session: NSDraggingSession,
-                   endedAt screenPoint: NSPoint, operation: NSDragOperation) { cancelDrag() }
+                   endedAt screenPoint: NSPoint, operation: NSDragOperation) { cancelGesture() }
 }
 
 private func symbol(_ name: String) -> NSImage {
@@ -263,6 +330,7 @@ private func symbol(_ name: String) -> NSImage {
 private final class OrganizerWindow: NSWindow {
     var onFind: (() -> Void)?
     var onRefresh: (() -> Void)?
+    var onEscape: (() -> Bool)?
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
         if modifiers == .command {
@@ -273,16 +341,28 @@ private final class OrganizerWindow: NSWindow {
             default: break
             }
         }
-        if modifiers.isEmpty && event.keyCode == 53 { performClose(nil); return true }
+        if modifiers.isEmpty && event.keyCode == 53 {
+            if (firstResponder as? NSTextView)?.hasMarkedText() == true { return false }
+            if onEscape?() != true { performClose(nil) }
+            return true
+        }
         return super.performKeyEquivalent(with: event)
     }
 }
 
 @MainActor
 private final class OrganizerTable: NSTableView {
+    var onClick: ((Int, Int) -> Void)?
     var onMove: (() -> Bool)?
     var onDragExit: (() -> Void)?
     var drawer = false
+
+    override func mouseDown(with event: NSEvent) {
+        let modified = !event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty
+        let index = row(at: convert(event.locationInWindow, from: nil))
+        onClick?(index, modified ? 0 : event.clickCount)
+        if modified || event.clickCount <= 1 { super.mouseDown(with: event) }
+    }
 
     override func keyDown(with event: NSEvent) {
         let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
@@ -293,6 +373,14 @@ private final class OrganizerTable: NSTableView {
     override func draggingExited(_ sender: NSDraggingInfo?) {
         onDragExit?()
         super.draggingExited(sender)
+    }
+}
+
+// The first click can expose the next row's +/− button under the pointer.
+// Never send the second click of the same gesture to that new app.
+private final class MoveButton: NSButton {
+    override func mouseDown(with event: NSEvent) {
+        if event.clickCount <= 1 { super.mouseDown(with: event) }
     }
 }
 
@@ -398,7 +486,7 @@ private final class Cell: NSTableCellView {
     private let icon = NSImageView()
     private let name = NSTextField(labelWithString: "")
     private let note = NSTextField(labelWithString: "")
-    private let button = NSButton()
+    private let button = MoveButton()
     private var onMove: (() -> Void)?
 
     init() {
@@ -411,12 +499,14 @@ private final class Cell: NSTableCellView {
         button.bezelStyle = .regularSquare
         button.isBordered = false
         button.imagePosition = .imageOnly
+        (button.cell as? NSButtonCell)?.imageDimsWhenDisabled = false
         button.target = self
         button.action = #selector(press)
         for label in [name, note] {
             label.lineBreakMode = .byTruncatingTail
             label.maximumNumberOfLines = 1
         }
+        name.lineBreakMode = .byTruncatingMiddle
         for view in [icon, name, note, button] { addSubview(view) }
     }
 
@@ -437,7 +527,7 @@ private final class Cell: NSTableCellView {
         button.contentTintColor = movable ? .controlAccentColor : .secondaryLabelColor
         button.isEnabled = movable
         button.toolTip = movable ? action : unavailable
-        button.setAccessibilityLabel(button.toolTip)
+        button.setAccessibilityLabel(movable ? action : entry.name + " – " + unavailable)
         toolTip = note.isHidden ? entry.name : entry.name + "\n" + note.stringValue
         onMove = movable ? move : nil
         needsLayout = true

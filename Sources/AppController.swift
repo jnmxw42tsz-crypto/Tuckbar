@@ -18,7 +18,8 @@ extension BarMode {
 final class AppController: NSObject, NSApplicationDelegate {
     private static let nativeModeKey = "Tuckbar.NativeHidingEnabled"
     private enum Phase {
-        case starting, permission, filtering, ready, opening, temporary, returning, clock, paused, failed, unsupported, exiting
+        case starting, waitingForTray, permission, filtering, ready, opening, temporary, returning
+        case clock, paused, failed, unsupported, exiting
     }
 
     private let defaults: UserDefaults
@@ -49,6 +50,7 @@ final class AppController: NSObject, NSApplicationDelegate {
     }()
     private let drawer = Drawer()
     private var status: NSStatusItem!
+    private weak var attachedButton: AnyObject?
     private lazy var badges = BadgeCenter(status: status, drawer: drawer)
     private lazy var artwork = LiveArtworkCenter(drawer: drawer, defaults: defaults)
     private var phase: Phase = .starting
@@ -62,6 +64,8 @@ final class AppController: NSObject, NSApplicationDelegate {
     private var clockReturn: DispatchWorkItem?
     private var rescan: DispatchWorkItem?
     private var permissionCheck: Timer?
+    private var trayChecksRemaining = 0
+    private var missedTrayCheck = false
     private var activationWatchdog: DispatchWorkItem?
     private var activationTicket: Progress?
     private var temporaryOwner: MenuItemRef?
@@ -97,6 +101,10 @@ final class AppController: NSObject, NSApplicationDelegate {
     private var nativeTemporaryID: String?
     private var nativeRecoveryBlocked = false
     private var requestingNativeAccess = false
+    private var showingOptions = false
+    private lazy var rowShortcut = RowShortcut(defaults: defaults) { [weak self] in
+        self?.invokeTray(options: false)
+    }
     private lazy var barChanges = BarChanges(
         onChange: { [weak self] in self?.queueRefresh() },
         onPoll: { [weak self] in self?.checkHiddenSiblings() }
@@ -107,8 +115,7 @@ final class AppController: NSObject, NSApplicationDelegate {
         onAuthorize: { [weak self] in self?.requestPermission() },
         onRetry: { [weak self] in self?.start() },
         onQuit: { [weak self] in self?.quit() },
-        onOptions: { [weak self] in self?.optionsFromOverview() },
-        onOpenRow: { [weak self] in self?.openRowFromOverview() }
+        onOverview: { [weak self] in self?.performOverviewAction($0) }
     )
 
     init(defaults: UserDefaults = .standard) {
@@ -137,6 +144,7 @@ final class AppController: NSObject, NSApplicationDelegate {
                                                 userInfo: nil, repeats: true)
         permissionCheck?.tolerance = 0.3
         start()
+        if mode != .unavailable { rowShortcut.restore() }
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -147,6 +155,7 @@ final class AppController: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         transition(to: .exiting)
+        rowShortcut.stop()
         stopTracking()
         visibility.restore()
         restoreNative(bestEffort: true)
@@ -163,8 +172,23 @@ final class AppController: NSObject, NSApplicationDelegate {
     // Keep the same item: the badge renderer and the classic divider hold
     // references to it. Do not reset a position the user chose by dragging.
     private func ensureButtonVisible() {
-        guard phase != .exiting, let status, !status.isVisible else { return }
-        status.isVisible = true
+        guard phase != .exiting, let status else { return }
+        if !status.isVisible { status.isVisible = true }
+        guard let button = status.button else { return }
+        missedTrayCheck = false
+        let replaced = attachedButton !== button
+        let detached = button.target !== self || button.action != #selector(statusClicked)
+        guard replaced || detached || !button.isEnabled || button.image == nil else { return }
+        attachedButton = button
+        button.isEnabled = true
+        button.setAccessibilityIdentifier("TuckbarButton")
+        button.target = self
+        button.action = #selector(statusClicked)
+        button.sendAction(on: [.leftMouseUp, .rightMouseUp])
+        if replaced || button.image == nil {
+            badges.restoreButton()
+            updateButtonHelp()
+        }
     }
 
     private func installButton() {
@@ -172,15 +196,7 @@ final class AppController: NSObject, NSApplicationDelegate {
         if defaults.object(forKey: key) == nil { defaults.set(1, forKey: key) }
         status = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         status.autosaveName = "Tuckbar"
-        status.isVisible = true
-        guard let button = status.button else { return }
-        button.image = TuckbarMark.menuImage()
-        button.toolTip = L("Tuckbar · Click for hidden items", "Tuckbar · 点击展开隐藏的项目")
-        button.setAccessibilityLabel("Tuckbar")
-        button.setAccessibilityIdentifier("TuckbarButton")
-        button.target = self
-        button.action = #selector(statusClicked)
-        button.sendAction(on: [.leftMouseUp, .rightMouseUp])
+        ensureButtonVisible()
         if mode == .classic || mode == .mirror {
             classic = ClassicBar(mode: mode, tray: status, defaults: defaults, canUpdate: { [weak self] in
                 guard let self else { return false }
@@ -194,6 +210,7 @@ final class AppController: NSObject, NSApplicationDelegate {
                     // A preliminary scan cannot drive badges or open the
                     // drawer. Either would change or freeze slot geometry.
                     self.phase = .starting
+                    self.updateOverview()
                     return
                 }
                 self.phase = .ready
@@ -201,8 +218,8 @@ final class AppController: NSObject, NSApplicationDelegate {
                 self.openPendingDrawer()
             }, lostAccess: { [weak self] in self?.setUpAccess() })
         }
-        drawer.didClose = { [weak self, weak button] in
-            button?.highlight(false)
+        drawer.didClose = { [weak self] in
+            self?.status.button?.highlight(false)
             self?.artwork.close()
             self?.classic?.drawerClosed()
             if self?.refreshNeeded == true { self?.scheduleRefresh() }
@@ -265,12 +282,37 @@ final class AppController: NSObject, NSApplicationDelegate {
     @objc private func checkPermission() {
         guard phase != .exiting else { return }
         ensureButtonVisible()
+        if phase == .waitingForTray {
+            if status.button != nil {
+                start()
+            } else if trayChecksRemaining > 0 && !NSScreen.screens.isEmpty {
+                trayChecksRemaining -= 1
+                if trayChecksRemaining == 0 { showTrayRetry() }
+            }
+            return
+        }
         guard phase != .unsupported else { return }
         if AXIsProcessTrusted() {
-            if phase == .permission { start() }
+            if phase == .permission {
+                start()
+            } else if status.button == nil, phase != .paused, phase != .failed {
+                // A brief reload should leave the bar alone. If there is
+                // still no entry on the next poll, release our own claims
+                // and wait for the same item to become usable again.
+                if missedTrayCheck { start() }
+                else { missedTrayCheck = true }
+            }
         } else if phase != .permission {
             setUpAccess()
         }
+    }
+
+    private func showTrayRetry() {
+        trayChecksRemaining = 0
+        setup.present(.failure(L(
+            "Waiting for macOS to create the Tuckbar button. Your icons will stay visible until the button is ready.",
+            "正在等待 macOS 创建托盘按钮。按钮就绪前，Tuckbar 会让图标留在顶栏。"
+        )))
     }
 
     private func start() {
@@ -285,10 +327,21 @@ final class AppController: NSObject, NSApplicationDelegate {
         }
         nativeRecoveryBlocked = false
         tuckedExtras = []
-        guard mode != .unavailable, status.button != nil, mode == .hosted || classic != nil else {
+        guard mode != .unavailable, mode == .hosted || classic != nil else {
             transition(to: .unsupported)
             barChanges.stop()
             setup.present(.unsupported)
+            return
+        }
+        // Do not start hiding before the user has a way to reach the row.
+        // A delayed AppKit button is independent of OS compatibility.
+        ensureButtonVisible()
+        guard status.button != nil else {
+            transition(to: .waitingForTray)
+            stopTracking()
+            barChanges.stop()
+            setup.dismiss()
+            trayChecksRemaining = 2
             return
         }
         guard AXIsProcessTrusted() else { setUpAccess(); return }
@@ -298,7 +351,9 @@ final class AppController: NSObject, NSApplicationDelegate {
             startClassic(classic)
             return
         }
-        probes = PendingMenuProbes()
+        // Forget launch timers, but keep moves made while paused. The next
+        // scan may be the only way to find a previously unpinned extra.
+        probes.retain([])
         barChanges.start()
         readBar()
     }
@@ -309,6 +364,7 @@ final class AppController: NSObject, NSApplicationDelegate {
         badges.stop()
         artwork.stop()
         classic.start(pins: pins)
+        updateOverview()
     }
 
     private func readBar(attempt: Int = 0, confirming: [pid_t: Int] = [:]) {
@@ -319,6 +375,7 @@ final class AppController: NSObject, NSApplicationDelegate {
             placeholderRecovery.begin(recentOwners)
         }
         let token = transition(to: .starting)
+        updateOverview()
         let generation = appListGeneration
         // Wait for MenuBarAgent to lay out items after lifting a filter.
         let delay = [0.18, 0.28, 0.55, 0.8][attempt]
@@ -357,7 +414,15 @@ final class AppController: NSObject, NSApplicationDelegate {
     @objc private func showOverview() {
         guard phase != .exiting else { return }
         ensureButtonVisible()
-        if setup.isVisible { setup.bringForward(); return }
+        if setup.isVisible {
+            updateOverview()
+            setup.bringForward()
+            return
+        }
+        if phase == .waitingForTray {
+            if status.button == nil { showTrayRetry() } else { start() }
+            return
+        }
         if phase == .permission || phase == .failed || phase == .unsupported {
             start()
             return
@@ -368,27 +433,45 @@ final class AppController: NSObject, NSApplicationDelegate {
         if phase == .temporary { endTemporaryIcon() }
         if setup.isVisible { setup.bringForward(); return }
         guard AXIsProcessTrusted() else { setUpAccess(); return }
-        let entries = chosenItems
-        let icons = ItemPresentation.row(entries + tuckedExtras).map(\.icon)
+        setup.present(.overview(overviewState()))
+    }
+
+    private func overviewState() -> OverviewState {
+        let stage: OverviewState.Phase
+        switch phase {
+        case .paused: stage = nativeRecoveryBlocked ? .recovery : .paused
+        case .starting, .filtering, .returning: stage = .discovering
+        default: stage = .ready
+        }
+        let entries = stage == .ready ? chosenItems : []
+        let icons = entries.isEmpty ? [] : ItemPresentation.row(entries + rowExtras).map(\.icon)
         let running = !NSRunningApplication.runningApplications(withBundleIdentifier: "com.surteesstudios.Bartender").isEmpty
-        setup.present(.overview(icons, bartenderRunning: running, paused: phase == .paused,
-                                compatibilityNote: compatibilityNote,
-                                discovering: phase == .starting || phase == .filtering || phase == .returning))
+        return OverviewState(phase: stage, icons: icons, bartenderRunning: running,
+                             note: stage == .discovering ? nil : compatibilityNote)
     }
 
-    private func optionsFromOverview() {
-        guard phase != .exiting, setup.isVisible, setup.isOverview else { return }
-        guard AXIsProcessTrusted() else { setUpAccess(); return }
-        setup.dismiss()
-        showOptions()
+    private func updateOverview() {
+        guard setup.isOverview, setup.isVisible, phase != .exiting else { return }
+        setup.updateOverview(overviewState())
     }
 
-    private func openRowFromOverview() {
+    private func performOverviewAction(_ action: OverviewAction) {
         guard phase != .exiting, setup.isVisible, setup.isOverview, !NSScreen.screens.isEmpty else { return }
         guard AXIsProcessTrusted() else { setUpAccess(); return }
         ensureButtonVisible()
+        // A callback from a previous page must not pause an already running
+        // session, or turn an ordinary resume into native switch recovery.
+        let state = overviewState()
+        guard state.accepts(action) else { updateOverview(); return }
         setup.dismiss()
-        requestRow(toggle: false)
+        switch action {
+        case .openRow: requestRow(toggle: false)
+        case .options: showOptions()
+        case .organize: showOrganizer()
+        case .resume:
+            openAfterDiscovery = true
+            togglePause()
+        }
     }
 
     private var compatibilityNote: String? {
@@ -403,7 +486,7 @@ final class AppController: NSObject, NSApplicationDelegate {
                      "当前系统仅提供第二排，原图标保留在菜单栏中。")
         }
         if classic.isAdjusting {
-            return L("Command-drag the divider to the right of the icons to hide. Keep Tuckbar, pinned apps and meters to its right. Then choose Resume Hiding.",
+            return L("⌘-drag the divider past the icons to hide. Keep Tuckbar, pinned apps and meters on its right. Choose Resume Hiding.",
                      "按住 ⌘，将竖线拖到要收起的图标右侧。让 Tuckbar、保留的应用和实时读数都在竖线右侧，然后选择“恢复隐藏”。")
         }
         if phase == .paused { return nil }
@@ -480,11 +563,28 @@ final class AppController: NSObject, NSApplicationDelegate {
     // Keep native exceptions in discovery so unpinning needs no new launch.
     // Only the hidden subset participates in the drawer and badge tracking.
     private var activeCatalog: [MenuItemRef] {
-        catalog.filter { item in
-            guard let app = NSRunningApplication(processIdentifier: item.pid), !app.isTerminated,
-                  app.bundleIdentifier == item.bundleID else { return false }
-            return !BarPolicy.nativeMeter(item.bundleID)
-        }
+        catalog.filter { !BarPolicy.nativeMeter($0.bundleID) && currentOwner(of: $0) }
+    }
+
+    private func currentOwner(of item: MenuItemRef) -> Bool {
+        if let origin = item.classic { return origin.isCurrent(pid: item.pid, id: item.bundleID) }
+        guard let app = NSRunningApplication(processIdentifier: item.pid), !app.isTerminated,
+              app.bundleIdentifier == item.bundleID else { return false }
+        guard let original = item.originalOwner else { return false }
+        return !original.isTerminated && app.isEqual(original)
+    }
+
+    // A completed read may predate a relaunch. Its slot counts can still
+    // signal incomplete discovery, but old handles cannot satisfy new probes.
+    private func currentInventory(_ inventory: BarInventory<MenuItemRef>) -> BarInventory<MenuItemRef> {
+        BarInventory(items: inventory.items.filter(currentOwner), slots: inventory.slots, live: inventory.live)
+    }
+
+    // A hidden custom Control Center group loses its click target. Keep the
+    // raw snapshot for visibility checks, including the first layout pass.
+    // The overview and drawer must offer the same usable system controls.
+    private var rowExtras: [MenuItemRef] {
+        tuckedExtras.filter { !ItemPresentation.isCustomGroup($0) }
     }
 
     private var chosenItems: [MenuItemRef] {
@@ -501,22 +601,38 @@ final class AppController: NSObject, NSApplicationDelegate {
 
     private func watchHiddenItems() {
         updateOrganizer()
+        updateOverview()
         let items = chosenItems
         badges.watch(items)
         artwork.watch(items)
-        guard badges.values.isEmpty else { return }
+        updateButtonHelp(items: items)
+    }
+
+    private func updateButtonHelp(items current: [MenuItemRef]? = nil) {
+        guard badges.values.isEmpty, let button = status?.button else { return }
         if let nativeHintText {
-            status.button?.toolTip = nativeHintText
-        } else if mode == .classic, items.isEmpty, let classic, classic.placement != .empty {
-            status.button?.toolTip = "Tuckbar · " + placementLabel(classic)
+            button.toolTip = nativeHintText
+            return
+        }
+        if phase == .paused {
+            button.toolTip = L("Tuckbar · All items visible", "Tuckbar · 已显示所有项目")
+            return
+        }
+        guard phase == .ready else {
+            button.toolTip = L("Tuckbar · Click for overview", "Tuckbar · 点击查看概览")
+            return
+        }
+        let items = current ?? chosenItems
+        if mode == .classic, items.isEmpty, let classic, classic.placement != .empty {
+            button.toolTip = "Tuckbar · " + placementLabel(classic)
         } else if !items.isEmpty {
-            status.button?.toolTip = L("Tuckbar · Click for hidden items", "Tuckbar · 点击展开隐藏的项目")
+            button.toolTip = L("Tuckbar · Click for hidden items", "Tuckbar · 点击展开隐藏的项目")
         } else if !activeCatalog.isEmpty {
-            status.button?.toolTip = L("Tuckbar · Click to organize icons", "Tuckbar · 点击整理图标")
+            button.toolTip = L("Tuckbar · Click to organize icons", "Tuckbar · 点击整理图标")
         } else if pins.identifiers.isEmpty {
-            status.button?.toolTip = L("Tuckbar · Click for overview", "Tuckbar · 点击查看概览")
+            button.toolTip = L("Tuckbar · Click for overview", "Tuckbar · 点击查看概览")
         } else {
-            status.button?.toolTip = L("Tuckbar · Click for options", "Tuckbar · 点击打开选项")
+            button.toolTip = L("Tuckbar · Click for options", "Tuckbar · 点击打开选项")
         }
     }
 
@@ -527,7 +643,7 @@ final class AppController: NSObject, NSApplicationDelegate {
         followUp?.cancel()
         followUp = nil
         followUpDeadline = 0
-        probes = PendingMenuProbes()
+        probes.retain([])
         missingPins.removeAll()
         siblingCheckDue = false
         hiddenSweep = MenuOwnerSweep()
@@ -548,6 +664,7 @@ final class AppController: NSObject, NSApplicationDelegate {
     private func applySelection() {
         guard phase != .exiting, !nativeRecoveryBlocked else { return }
         guard AXIsProcessTrusted() else { setUpAccess(); return }
+        if let status, status.button == nil { start(); return }
         if nativeModeEnabled {
             applyNativeSelection()
             return
@@ -699,18 +816,29 @@ final class AppController: NSObject, NSApplicationDelegate {
                     self.missingPins = self.missingSlots(missing, slots: slots, live: live)
                 }
                 self.updateOrganizer()
+                self.updateOverview()
             }
         }
     }
 
     @objc private func statusClicked() {
-        guard phase != .exiting else { return }
+        let event = NSApp.currentEvent
+        let options = event?.type == .rightMouseUp ||
+            event?.modifierFlags.intersection([.control, .option]).isEmpty == false
+        invokeTray(options: options)
+    }
+
+    // The shortcut itself includes Control and Option. Only a click should
+    // interpret those modifiers as a request for the options menu.
+    private func invokeTray(options: Bool) {
+        guard phase != .exiting, drawer.usesInteractiveEvents, !requestingNativeAccess,
+              !showingOptions, NSApp.modalWindow == nil else { return }
+        ensureButtonVisible()
         if setup.isVisible {
             guard setup.isOverview else { setup.bringForward(); return }
             setup.dismiss()
         }
-        let event = NSApp.currentEvent
-        if event?.type == .rightMouseUp || event?.modifierFlags.intersection([.control, .option]).isEmpty == false {
+        if options {
             showOptions()
             return
         }
@@ -723,7 +851,7 @@ final class AppController: NSObject, NSApplicationDelegate {
             if toggle { drawer.close() }
             return
         }
-        if phase == .permission || phase == .failed || phase == .unsupported {
+        if phase == .permission || phase == .failed || phase == .unsupported || phase == .waitingForTray {
             start()
             return
         }
@@ -735,8 +863,15 @@ final class AppController: NSObject, NSApplicationDelegate {
             return
         }
         if phase == .returning {
-            openAfterDiscovery = true
-            showHint { $0.showReturnPending(below: $1) }
+            // A slow return can outlast the user's original request. A
+            // second tray click or shortcut cancels just the queued row.
+            openAfterDiscovery = toggle ? !openAfterDiscovery : true
+            if openAfterDiscovery {
+                showHint { $0.showReturnPending(below: $1) }
+            } else {
+                hint?.close()
+                hint = nil
+            }
             return
         }
         if phase == .opening { finishDirectPress() }
@@ -782,7 +917,7 @@ final class AppController: NSObject, NSApplicationDelegate {
         } else {
             reveal = nil
         }
-        drawer.show(ItemPresentation.row(entries + tuckedExtras), below: anchor, open: { [weak self] item, secondary in
+        drawer.show(ItemPresentation.row(entries + rowExtras), below: anchor, open: { [weak self] item, secondary in
             self?.activate(item, secondary: secondary)
         }, options: { [weak self] sender in self?.showOptions(from: sender) }, reveal: reveal)
         drawer.updateBadges(badges.values)
@@ -812,7 +947,7 @@ final class AppController: NSObject, NSApplicationDelegate {
             MenuAccess.read({ MenuAccess.snapshot() }) { [weak self] snapshot in
                 guard let self, self.phase == .paused, self.revision == token,
                       self.organizer?.isVisible == true, snapshot.inventory.live else { return }
-                self.catalog = snapshot.inventory.updating(self.activeCatalog, hidden: []).items
+                self.catalog = self.currentInventory(snapshot.inventory).updating(self.activeCatalog, hidden: []).items
                 self.extras = snapshot.system
                 self.updateOrganizer()
             }
@@ -864,9 +999,8 @@ final class AppController: NSObject, NSApplicationDelegate {
                   app.bundleIdentifier == item.bundleID else { return false }
             return app.isEqual(original)
         }
-        // Use the committed filter, not a pending change to the saved pins.
-        // A Control Center group can follow that filter but has no switch
-        // of its own. Display exactly one locked row in its current column.
+        // The organizer also needs to know which system controls disappeared
+        // with the committed filter so it can omit inaccessible groups.
         var displayed = mode == .hosted ? managedHidden : Set(chosenItems.map(\.bundleID))
         if !displayed.isEmpty { displayed.formUnion(tuckedExtras.map(\.bundleID)) }
         return OrganizerPolicy.entries(catalog: current + meters, extras: extras + tuckedExtras,
@@ -1022,21 +1156,45 @@ final class AppController: NSObject, NSApplicationDelegate {
         }
         activationWatchdog = watchdog
         DispatchQueue.main.asyncAfter(deadline: deadline, execute: watchdog)
+        prepareTemporaryIcon(item, name: name, action: action, token: token, deadline: deadline, attempt: 0)
+    }
+
+    // macOS can rebuild a hidden app's menu bar between the click and
+    // our first inspection. Retry only incomplete observations. These
+    // reads share a deadline and cannot repeat a reveal or a click.
+    private static let isolationDelays = [0.09, 0.18]
+
+    private func prepareTemporaryIcon(_ item: MenuItemRef, name: String, action: Bool?, token: Int,
+                                      deadline: DispatchTime, attempt: Int) {
+        guard revision == token, phase == .temporary else { return }
+        guard AXIsProcessTrusted() else { setUpAccess(); return }
+        guard activationTicket?.isCancelled != true, DispatchTime.now() < deadline,
+              canReveal(item) else { endTemporaryIcon(unavailable: name); return }
         let appID = item.bundleID
         let native = nativeModeEnabled
         // A second icon may have appeared since the row was populated.
         // Verify the only owner again before changing the host filter.
         MenuAccess.read({
-            MenuItems.canIsolate(item, allowMissingOwner: native)
-        }) { [weak self] single in
-            guard let self, self.revision == token else { return }
-            guard single, DispatchTime.now() < deadline, self.canReveal(item) else {
+            MenuItems.isolation(item, allowMissingOwner: native)
+        }) { [weak self] result in
+            guard let self, self.revision == token, self.phase == .temporary else { return }
+            guard AXIsProcessTrusted() else { self.setUpAccess(); return }
+            guard self.activationTicket?.isCancelled != true, DispatchTime.now() < deadline,
+                  self.nativeModeEnabled == native, self.canReveal(item) else {
                 self.endTemporaryIcon(unavailable: name)
                 return
             }
+            if result == .notReady && attempt < Self.isolationDelays.count {
+                DispatchQueue.main.asyncAfter(deadline: .now() + Self.isolationDelays[attempt]) { [weak self] in
+                    self?.prepareTemporaryIcon(item, name: name, action: action, token: token,
+                                               deadline: deadline, attempt: attempt + 1)
+                }
+                return
+            }
+            guard result == .eligible else { self.endTemporaryIcon(unavailable: name); return }
             let ready: (Bool) -> Void = { [weak self] success in
                 guard let self, self.revision == token else { return }
-                guard success, self.temporaryBundle == appID else {
+                guard success, self.temporaryBundle == appID, DispatchTime.now() < deadline else {
                     self.endTemporaryIcon(unavailable: name)
                     return
                 }
@@ -1282,6 +1440,7 @@ final class AppController: NSObject, NSApplicationDelegate {
     private func finishDirectPress() {
         guard AXIsProcessTrusted() else { setUpAccess(); return }
         transition(to: .ready)
+        updateOverview()
         if !nativeModeEnabled && visibility.isFiltering { installClockMonitor() }
         if refreshNeeded { scheduleRefresh() }
     }
@@ -1297,34 +1456,50 @@ final class AppController: NSObject, NSApplicationDelegate {
     private func appsChanged() {
         guard phase != .exiting else { return }
         let owners = currentOwners()
+        // Scans pause while a row is visible. Remove stale targets now,
+        // including relaunches that reused their former process IDs.
+        let stale = catalog.filter { !currentOwner(of: $0) }
+        let expired = Set(stale.map(\.pid))
+        let newcomers = owners.subtracting(recentOwners).union(owners.intersection(expired))
         if let classic {
-            guard owners != recentOwners else { return }
+            guard owners != recentOwners || !expired.isEmpty else { return }
             // A new extra can be created behind a wide divider before it has
             // a usable AX button. Recheck with the original slots visible.
-            let addedOwner = !owners.isSubset(of: recentOwners)
+            let addedOwner = !newcomers.isEmpty
             recentOwners = owners
+            let rowChanged = classicRow.contains { expired.contains($0.pid) }
+            catalog.removeAll { expired.contains($0.pid) }
+            classicRow.removeAll { expired.contains($0.pid) }
             if addedOwner && mode == .classic && (phase == .ready || phase == .starting || phase == .opening) {
                 drawer.close()
                 classicRow.removeAll()
                 badges.stop()
                 artwork.stop()
                 if phase == .ready { phase = .starting }
+            } else if !expired.isEmpty {
+                if rowChanged && drawer.isVisible { drawer.close() }
+                if phase == .ready { watchHiddenItems() }
             }
             classic.refresh(protectNewOwner: addedOwner)
+            updateOverview()
             return
         }
-        guard owners != recentOwners || menuHost != lastHost else { return }
-        if let item = temporaryOwner, !owners.contains(item.pid) || menuHost != lastHost ||
+        let hostChanged = menuHost != lastHost
+        guard owners != recentOwners || hostChanged || !expired.isEmpty else { return }
+        if drawer.isVisible && (hostChanged || stale.contains(where: {
+            nativeModeEnabled ? nativeSession.hidden.contains($0.bundleID) : !pins.keepsVisible($0.bundleID)
+        })) { drawer.close() }
+        if let item = temporaryOwner, !owners.contains(item.pid) || hostChanged || !currentOwner(of: item) ||
             NSRunningApplication.runningApplications(withBundleIdentifier: item.bundleID)
                 .filter({ !$0.isTerminated }).map(\.processIdentifier) != [item.pid] {
             endTemporaryIcon()
         }
         // Any newly launched app can publish its extras after the host's
         // first update. Ask only new owners, keeping the filter in place.
-        probes.retain(owners)
-        placeholderRecovery.retain(owners)
-        if phase != .permission, phase != .unsupported, phase != .failed, phase != .paused {
-            for pid in owners.subtracting(recentOwners) {
+        probes.retain(owners.subtracting(expired))
+        placeholderRecovery.retain(owners.subtracting(expired))
+        if phase != .permission, phase != .unsupported, phase != .failed, phase != .paused, phase != .waitingForTray {
+            for pid in newcomers {
                 guard let app = NSRunningApplication(processIdentifier: pid), !app.isTerminated,
                       let id = app.bundleIdentifier, let url = app.bundleURL else { continue }
                 probes.add(pid: pid, bundleID: id, url: url)
@@ -1468,7 +1643,8 @@ final class AppController: NSObject, NSApplicationDelegate {
                 return
             }
             let previous = self.activeCatalog
-            guard let next = self.hiddenGroups.updating(previous, complete: extras, requested: requested) else { return }
+            guard let next = self.hiddenGroups.updating(previous, complete: extras.filter(self.currentOwner),
+                                                       requested: requested) else { return }
             self.catalog = next
             ItemPresentation.prime(next)
             self.watchHiddenItems()
@@ -1504,7 +1680,12 @@ final class AppController: NSObject, NSApplicationDelegate {
             let result = check.apply(snapshot.inventory)
             snapshot.inventory = result.inventory
             return (snapshot, result.deferred)
-        }) { snapshot, deferred in receive(snapshot, deferred) }
+        }) { [weak self] snapshot, deferred in
+            guard let self else { return }
+            var current = snapshot
+            current.inventory = self.currentInventory(snapshot.inventory)
+            receive(current, deferred)
+        }
     }
 
     /// Observe unresolved slots during the normal refresh retries. Only
@@ -1595,11 +1776,12 @@ final class AppController: NSObject, NSApplicationDelegate {
             // The owner may have exited or relaunched during a slow AX read.
             // Leave interrupted scans pending and consume only completed ones.
             let previous = self.activeCatalog
-            var inventory = scanned
+            var inventory = self.currentInventory(scanned)
             if current, !check.resolved.isEmpty {
                 let blocked = self.pins.identifiers.union(self.managedHidden).union(previous.map(\.bundleID))
                 for (app, items) in check.resolved {
-                    guard let first = items.first, !app.isTerminated, app.bundleIdentifier == first.bundleID,
+                    guard let first = items.first, !app.isTerminated, self.currentOwner(of: first),
+                          app.bundleIdentifier == first.bundleID,
                           app.processIdentifier == first.pid, !blocked.contains(first.bundleID),
                           !self.probes.contains(first.pid) else { continue }
                     inventory = inventory.addingUnseenOwners(items, excluding: Set(previous.map(\.pid)))
@@ -1650,6 +1832,7 @@ final class AppController: NSObject, NSApplicationDelegate {
     }
 
     @objc private func layoutChanged() {
+        ensureButtonVisible()
         if let classic {
             guard phase == .ready || phase == .starting || phase == .opening else { return }
             drawer.close()
@@ -1757,12 +1940,13 @@ final class AppController: NSObject, NSApplicationDelegate {
         guard restoreNative(bestEffort: false) else { enterRecovery(); return }
         drawer.close()
         updateOrganizer()
+        updateOverview()
         status.button?.toolTip = L("Tuckbar · All items visible", "Tuckbar · 已显示所有项目")
     }
 
     @objc private func togglePause() {
         if phase == .paused {
-            if classic != nil || nativeRecoveryBlocked { start() } else { readBar() }
+            start()
         } else {
             pause()
         }
@@ -1915,6 +2099,9 @@ final class AppController: NSObject, NSApplicationDelegate {
     }
 
     private func showOptions(from sender: NSButton? = nil) {
+        guard !showingOptions, phase != .exiting, !requestingNativeAccess else { return }
+        showingOptions = true
+        defer { showingOptions = false }
         openAfterDiscovery = false
         if phase == .opening { finishDirectPress() }
         if phase == .temporary { endTemporaryIcon() }
@@ -1984,14 +2171,29 @@ final class AppController: NSObject, NSApplicationDelegate {
         let pauseTitle = nativeRecoveryBlocked ? L("Retry Recovery", "重试恢复菜单栏开关") :
             (phase == .paused ? L("Resume Hiding", "恢复隐藏") : L("Show All Items", "显示所有项目"))
         _ = add(pauseTitle, #selector(togglePause))
+        menu.addItem(.separator())
+        let shortcut = add(L("Toggle Row with ⌃⌥⌘T", "用 ⌃⌥⌘T 切换第二排"), #selector(toggleRowShortcut))
+        shortcut.state = rowShortcut.enabled ? .on : (rowShortcut.requested ? .mixed : .off)
+        if shortcut.state == .mixed {
+            shortcut.title += L(" · Unavailable", " · 暂不可用")
+            shortcut.toolTip = L("Turn this off and on to try registering the shortcut again.",
+                                 "先取消勾选，再重新勾选，即可重试。")
+        } else {
+            shortcut.toolTip = L("Press Control–Option–Command–T in any app to open or close the row.",
+                                 "在任意应用中按 Control、Option、Command 和 T 即可展开或收起第二排。")
+        }
         if #available(macOS 13, *) {
-            menu.addItem(.separator())
             let login = add(L("Open at Login", "登录时打开"), #selector(toggleLogin))
             login.state = SMAppService.mainApp.status == .enabled ? .on : .off
         }
         menu.addItem(.separator())
         _ = add(L("Quit Tuckbar", "退出 Tuckbar"), #selector(quit), "q")
         menu.popUp(positioning: nil, at: CGPoint(x: point.x - 10, y: point.y - 5), in: nil)
+    }
+
+    @objc private func toggleRowShortcut() {
+        guard !rowShortcut.setEnabled(!rowShortcut.requested) else { return }
+        showHint { $0.showShortcutUnavailable(below: $1) }
     }
 
     @objc private func toggleLogin() {

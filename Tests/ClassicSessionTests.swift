@@ -449,6 +449,7 @@ enum ClassicSessionTests {
         let a = MenuItemRef(pid: 1, frame: left), b = MenuItemRef(pid: 1, frame: sibling, token: 1)
         let hidden = MenuItemRef(pid: 1, frame: slot(-1880))
         let late = MenuItemRef(pid: 1, frame: slot(-1920), token: 1)
+        let shown = MenuItemRef(pid: 1, frame: hidden.frame, visibleInExtrasBar: true)
         let missing = MenuItemRef(pid: 1, frame: .zero)
         let parked = MenuItemRef(pid: 3, frame: .zero, token: 3, visibleInExtrasBar: false)
         @MainActor func scan(_ items: [MenuItemRef], _ windows: [CGRect]) {
@@ -483,12 +484,66 @@ enum ClassicSessionTests {
         precondition(bar.isDrawerSafe && system.divider == nil && row == [3],
                      "Removing a slim divider restores a newly displaced button")
 
+        // The narrow divider can push the leftmost icon out and move its
+        // neighbor into that same physical slot. The slot veto is temporary.
+        @MainActor func displacedRequest() {
+            bar.start(pins: MenuBarPins())
+            scan([b, a], [sibling, left] + suffix)
+            let shifted = MenuItemRef(pid: 1, frame: sibling)
+            for _ in 0..<5 where system.divider?.length == 14 {
+                scan([late, shifted], [sibling, line] + suffix)
+                precondition(row.isEmpty, "Never present a displaced icon while its old slot is occupied")
+            }
+            precondition(!bar.isDrawerSafe && (system.divider?.length ?? 0) > 100)
+        }
+        displacedRequest()
+        for _ in 0..<2 {
+            scan([hidden, late], suffix)
+            precondition(bar.placement == .verified && bar.foldedCount == 2 && row == [1, 0],
+                         "Recover a displaced sibling only after the old slot clears")
+        }
+        displacedRequest()
+        let stillVisible = MenuItemRef(pid: 1, frame: late.frame, token: 1, visibleInExtrasBar: true)
+        scan([hidden, stillVisible], suffix)
+        precondition(bar.placement == .unverified && system.divider == nil && row.isEmpty,
+                     "Restore the divider if the displaced sibling still reports visibility")
+        displacedRequest()
+        scan([hidden], suffix)
+        precondition(bar.placement == .unverified && system.divider == nil && row.isEmpty,
+                     "Restore the divider if the displaced sibling disappears from the owner")
+
         bar.start(pins: MenuBarPins())
         scan([a], [left] + suffix)
         for _ in 0..<3 {
             scan([missing], [left] + suffix)
             precondition(row.isEmpty, "A lost AX frame is not proof that a visible original moved")
         }
+        for _ in 0..<3 {
+            scan([hidden, late], [left] + suffix)
+            precondition(row == [1], "Keep the original slot witness across stale offscreen frames")
+        }
+        scan([hidden, late], suffix)
+        precondition(row == [0, 1], "Recover both overflow buttons when the original slot disappears")
+
+        bar.start(pins: MenuBarPins())
+        scan([shown, late], [left] + suffix)
+        precondition(row == [1], "Explicit visibility outweighs an offscreen frame, even at startup")
+
+        request()
+        scan([shown], [slot(1140)] + suffix)
+        precondition(bar.placement == .unverified && system.divider == nil && row.isEmpty,
+                     "A button reported visible after expansion cannot enter the drawer")
+
+        request()
+        scan([hidden], suffix)
+        let moved = MenuItemRef(pid: 1, frame: slot(1140))
+        let other = MenuItemRef(pid: 4, frame: moved.frame, token: 4)
+        scan([hidden, other], [other.frame] + suffix)
+        precondition(bar.placement == .verified && row == [0], "Allow an independent new right-hand button")
+        scan([moved, other], [moved.frame] + suffix)
+        precondition(bar.placement == .unverified && system.divider == nil && row.isEmpty,
+                     "Two owners claiming a new right slot cannot prove a target stayed hidden")
+
         bar.start(pins: MenuBarPins())
         scan([missing], [])
         precondition(bar.isDrawerSafe && row.isEmpty && bar.placement == .unavailable,

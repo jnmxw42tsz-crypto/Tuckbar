@@ -2,7 +2,7 @@
 
 Tuckbar targets macOS 12 Monterey and later. The universal app includes native code for Apple silicon and Intel Macs. The arm64 ZIP contains only Apple silicon code. A startup check reports which mode the app selects. Desktop checks cover the tray and menus.
 
-[Apple’s Rosetta guidance](https://support.apple.com/en-us/102527) describes the warning shown when an Intel component runs on Apple silicon. General-purpose translation ends after macOS 27. The limited exception for older games does not apply to Tuckbar. Build 14 sets [LSRequiresNativeExecution](https://developer.apple.com/documentation/bundleresources/information-property-list/lsrequiresnativeexecution) for both packages. Finder uses the native executable. If an earlier universal copy has **Open using Rosetta** checked, clear the checkbox.
+[Apple’s Rosetta guidance](https://support.apple.com/en-us/102527) describes the warning shown when an Intel component runs on Apple silicon. [Info.plist](../Resources/Info.plist) sets [LSRequiresNativeExecution](https://developer.apple.com/documentation/bundleresources/information-property-list/lsrequiresnativeexecution) for both packages. Finder uses the native executable. If an earlier universal copy has **Open using Rosetta** checked, clear the checkbox.
 
 ## Modes and coverage
 
@@ -10,9 +10,38 @@ Tuckbar targets macOS 12 Monterey and later. The universal app includes native c
 | --- | --- | --- |
 | macOS 12 through 15 | `classic` | Divider behavior has automated coverage. Desktop checks remain open. |
 | macOS Tahoe 26 | `classic` | Placement and duplicate icons still need desktop checks on 26.3.1 and 26.7. |
-| macOS 27 with the [menu bar interface](../Sources/MenuVisibility.m) | `hosted` | Build 14 selected this mode on Apple silicon running macOS 27.2.1. See the build-specific checks below. |
-| macOS 28 or later | `mirror` | Simulated coverage only. Build 14 skips the private interface and native switch recovery. The second row is designed to leave original icons visible. |
+| macOS 27 with the [menu bar interface](../Sources/MenuVisibility.m) | `hosted` | Builds 14–16 selected this mode on Apple silicon running macOS 27.2.1. |
+| macOS 28 or later | `mirror` | Simulated coverage only. Builds 14–16 skip the private interface and native switch recovery. The second row leaves original icons visible. |
 | macOS 27 without that interface | `mirror` | The second row should leave original icons visible. Desktop verification remains open. |
+
+## Tuckbar 1.4.4 build 16
+
+The **v1.4.4 pre-release** omits hidden [custom Control Center groups](#custom-control-center-groups) from both the second row and the organizer. A visible group may appear as a locked item in the **Menu Bar** column. The change preserves filtering for other apps and leaves the optional native hiding setting unchanged.
+
+**Automated checks.** The offline suite passed. [Regression tests](../Tests/OrganizerControllerTests.swift) reproduced the old behavior on build 15. On build 16 the hidden group stayed out of the row and preview before and after the first layout check. The other controls, app filter, saved pins and badge tracking were preserved. Both architectures passed type checking with the macOS 15.4 and 26.0 SDKs.
+
+**Packaged apps.** Both ZIPs passed SHA-256 verification. The extracted apps passed ad hoc signature and macOS 12.0 deployment checks. Their startup diagnostics selected `hosted` mode on Apple silicon running macOS 27.2.1. The diagnostic exits before opening the tray.
+
+To access a hidden group, choose **Show All Items**, use its original menu bar button, then choose **Resume Hiding**. See the [desktop checklist](../CONTRIBUTING.md#check-the-affected-behavior) for the checks to repeat on this build.
+
+## Tuckbar 1.4.4 build 15
+
+**Earlier local preview.** Both build 15 app ZIPs passed SHA-256 checks. The extracted apps passed signature and deployment target checks for macOS 12.0. Both used ad hoc signatures and lacked Developer ID signing and Apple notarization. On Apple silicon running macOS 27.2.1, both startup diagnostics ran natively as `arm64` and selected `hosted` mode. The diagnostic exits before opening the tray.
+
+**Automated checks.** The offline suite and packaging rehearsal passed. The source passed type checking for `arm64` and `x86_64` with the macOS 15.4 and 26.0 SDKs. The tests below use fixture data.
+
+| Area | What the tests exercise |
+| --- | --- |
+| [Menu bar entry](../Tests/OrganizerControllerTests.swift) | Delayed creation at launch, replacement of a visible button, restoration after a missing image or detached action, loss during discovery and interrupted reloads. A single missed poll preserves an active filter. A second consecutive miss releases the filter while the tray recovers. Paused sessions stay paused. |
+| [Overview and organizer](../Tests/IconOrganizerTests.swift) | A pending row request, empty and paused states, dismissal, selection after a move, stale drag and double-click callbacks, and English and Simplified Chinese controls. |
+| [Second row](../Tests/DrawerBadgeTests.swift) | Keyboard selection during scrolling, type-to-select, first-responder changes, actions after closing, and stable targets during badge updates. [Shortcut tests](../Tests/RowShortcutTests.swift) use synthetic events and a substitute for system registration. |
+| [Classic layout](../Tests/ClassicSessionTests.swift) | Conflicting visibility reports, displacement under a narrow divider, movement between occupied slots, rollback and verified overflow. |
+| [Temporary originals](../Tests/OriginalAnchorTests.swift) | A missing or rebuilding extras bar, identity checks, conflicting owners and one-action dispatch. [Simulated WARP and Cockpit Tools](../Tests/OrganizerControllerTests.swift) cover primary, secondary and display-only requests, timed return and a second app instance. The [direct action tests](../Tests/DirectPressTests.swift) cover late replies and a refused system action. |
+| [Status artwork](../Tests/StatusArtworkTests.swift) | Synthetic PNG and TIFF images with blue or red dots, explicit clears and conflicting labels. A subsequent fresh sample can show the dot again. Numeric totals use separate evidence. |
+
+**Desktop check on macOS 27.2.1, Apple silicon.** After a local upgrade from build 14, Accessibility still appeared enabled. The new app recognized the grant after the old Tuckbar entry was removed and the installed app was added again. Opening the row from the overview worked three times. Home, End, arrow keys, name selection and Escape worked. The organizer showed both columns, filtered by name and cleared the search without moving apps. Closing the overview left one instance running.
+
+**Still unverified on the desktop.** Direct tray clicks, the row’s options menu, global shortcuts, VoiceOver, dragging, input methods, third-party menus, live notifications, native switch changes and recovery, and upgrading from a browser download still need testing. Desktop coverage is also pending on Tahoe 26.3.1 and 26.7, Intel Macs and macOS 28.
 
 ## Tuckbar 1.4.3 build 14
 
@@ -51,7 +80,7 @@ The [isolated click test](../Tests/Integration/README.md#check-temporary-access-
 
 ## Custom Control Center groups
 
-On macOS 27.2.1, a custom group lost its accessibility button while the filter was active. Adding its individual menu identifier to the list of allowed apps left it hidden. The main Control Center panel contained no button for opening that group. Tuckbar keeps other apps hidden in this case.
+In an earlier check on macOS 27.2.1, a custom group lost its accessibility button while the filter was active. Adding its individual menu identifier to the list of allowed apps left it hidden. The main Control Center panel contained no button for opening that group. This explains why build 16 omits the hidden group.
 
 ## Earlier results
 

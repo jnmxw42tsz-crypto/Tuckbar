@@ -12,7 +12,12 @@ enum OrganizerPolicy {
             let id = item.bundleID
             return (MenuBarPins.canPin(id) || BarPolicy.nativeMeter(id)) && seen.insert(id).inserted
         }
-        items += extras.filter { ItemPresentation.isCustomGroup($0) && seen.insert($0.bundleID).inserted }
+        // Only visible groups belong in the organizer. A tucked group has
+        // neither an independent switch nor a usable second-row button.
+        items += extras.filter {
+            ItemPresentation.isCustomGroup($0) && !inDrawer.contains($0.bundleID) &&
+                seen.insert($0.bundleID).inserted
+        }
 
         let rows = ItemPresentation.row(items)
         let names = rows.map { row -> String in
@@ -44,15 +49,15 @@ enum OrganizerPolicy {
                 return entry(false, movable: false, note: L("Live meters stay in the menu bar", "实时读数保留在菜单栏"))
             }
             if ItemPresentation.isCustomGroup(row.item) {
-                return entry(inDrawer.contains(id), movable: false,
-                             note: L("This system group can’t move separately", "由控制中心管理，无法单独移动"))
+                return entry(false, movable: false,
+                             note: L("Can’t move this group separately", "由控制中心管理，无法单独移动"))
             }
             if spellings[id.lowercased()]?.count != 1 {
                 return entry(selected, movable: false, note: L("Conflicting app identifiers", "应用标识符冲突"))
             }
             if mode == .hosted && native && unavailable.contains(id) {
                 return entry(inDrawer.contains(id), movable: false,
-                             note: L("No independent macOS switch available", "没有可单独操作的 macOS 开关"))
+                             note: L("No separate macOS switch", "没有可单独操作的 macOS 开关"))
             }
             if paused && mode != .unavailable {
                 return entry(selected, note: L("Applies when hiding resumes", "恢复隐藏后生效"))

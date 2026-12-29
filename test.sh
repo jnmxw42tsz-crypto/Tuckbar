@@ -18,6 +18,8 @@ minimum=$(plutil -extract LSMinimumSystemVersion raw Resources/Info.plist)
 flags=(-swift-version 5 -warnings-as-errors -module-cache-path "$cache" -target "$(uname -m)-apple-macosx$minimum" -parse-as-library)
 xcrun swiftc "${flags[@]}" Sources/BarLayout.swift Tests/BarGeometryTests.swift -o "$out/geometry"
 "$out/geometry"
+xcrun swiftc "${flags[@]}" Sources/RowShortcut.swift Tests/RowShortcutTests.swift -o "$out/row-shortcut"
+"$out/row-shortcut"
 xcrun swiftc "${flags[@]}" Sources/ClassicLayout.swift Tests/ClassicLayoutTests.swift -o "$out/classic-layout"
 "$out/classic-layout"
 xcrun swiftc "${flags[@]}" Sources/BarPolicy.swift Sources/ClassicLayout.swift Sources/ClassicBar.swift \

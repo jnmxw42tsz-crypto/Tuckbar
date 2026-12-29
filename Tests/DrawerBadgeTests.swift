@@ -15,19 +15,194 @@ struct DrawerEntry {
 }
 func L(_ english: String, _ chinese: String) -> String { english }
 
+// An offscreen panel has no window number, so direct synthetic events
+// need a destination without posting anything to the application queue.
+private final class DrawerKey: NSEvent {
+    weak var destination: NSWindow?
+    var code: UInt16 = 0
+    var flags: NSEvent.ModifierFlags = []
+    var text = ""
+    var time: TimeInterval = 0
+    var repeated = false
+    override var window: NSWindow? { destination }
+    override var type: NSEvent.EventType { .keyDown }
+    override var keyCode: UInt16 { code }
+    override var modifierFlags: NSEvent.ModifierFlags { flags }
+    override var characters: String? { text }
+    override var timestamp: TimeInterval { time }
+    override var isARepeat: Bool { repeated }
+}
+
 @main
 enum DrawerBadgeTests {
     @MainActor static func main() {
         _ = NSApplication.shared
         let drawer = Drawer()
+        drawer.checkClose()
         drawer.checkIconGeometry()
         drawer.checkBadges()
         drawer.checkStatusSequence()
         drawer.checkTemporaryReveal()
+        drawer.checkKeyboard()
     }
 }
 
 private extension Drawer {
+    func checkClose() {
+        var calls = 0
+        didClose = { calls += 1 }
+        defer { didClose = nil }
+        close()
+        close()
+        precondition(calls == 0, "Closing an uninstalled row cannot schedule work")
+        for expected in 1...2 {
+            let entry = DrawerEntry(item: MenuItemRef(bundleID: "example.test"), icon: NSImage(),
+                                    isApplicationIcon: false, title: "Example", ordinal: nil)
+            panel.contentView = makeContent([entry], widthLimit: 200, open: { _, _ in preconditionFailure() },
+                                            options: { _ in preconditionFailure() })
+            close()
+            close()
+            precondition(calls == expected, "An installed row sends one close callback")
+            precondition(buttons.isEmpty && panel.contentView == nil && !isVisible)
+        }
+        print("Drawer repeated close passed.")
+    }
+
+    func checkKeyboard() {
+        let names = ["Alpha", "Beta", "Gamma", "Delta", "WARP", "WeChat", "Cockpit Tools",
+                     "Coffee", "Café", "微信", "Delta 2 · SecretDetail", "System"]
+        let entries = names.enumerated().map { index, name in
+            let owner = index == 5 ? BadgeState.weChat : index == 11 ? "com.apple.menuextra.test" : "test.\(index)"
+            return DrawerEntry(item: MenuItemRef(bundleID: owner), icon: NSImage(size: NSSize(width: 18, height: 18)),
+                               isApplicationIcon: false, title: name, ordinal: index == 10 ? 2 : nil)
+        }
+        var opened = [String](), revealed = [String](), settings = 0, checks = 0
+        func check(_ condition: Bool, _ message: String) {
+            precondition(condition, message)
+            checks += 1
+        }
+        @MainActor func build() {
+            panel.contentView = makeContent(entries, widthLimit: 180, open: { item, _ in opened.append(item.bundleID) },
+                                            options: { _ in settings += 1 }, reveal: { revealed.append($0.bundleID) })
+            panel.contentView?.layoutSubtreeIfNeeded()
+        }
+        var time: TimeInterval = 1
+        let other = NSPanel(contentRect: .zero, styleMask: [.borderless], backing: .buffered, defer: false)
+        @MainActor @discardableResult func key(_ code: UInt16, _ text: String = "", flags: NSEvent.ModifierFlags = [],
+                                               repeated: Bool = false, elsewhere: Bool = false) -> Bool {
+            let event = DrawerKey()
+            event.destination = elsewhere ? other : panel
+            event.code = code
+            event.text = text
+            event.flags = flags
+            event.repeated = repeated
+            event.time = time
+            time += 0.05
+            return panel.handleKey?(event) == true
+        }
+
+        build()
+        let scroll = buttons[0].enclosingScrollView!
+        for _ in 0..<7 { key(124) }
+        check(scroll.documentVisibleRect.minX > 0 && highlighted == 6, "Arrows scrolled to Cockpit Tools")
+        let hover = NSEvent.enterExitEvent(with: .mouseEntered, location: .zero, modifierFlags: [], timestamp: 0,
+                                           windowNumber: 0, context: nil, eventNumber: 0, trackingNumber: 0, userData: nil)!
+        buttons[5].mouseEntered(with: hover)
+        check(highlighted == 6 && buttons[6].keyboardSelection && panel.firstResponder === buttons[6],
+              "A stationary pointer over a newly scrolled button cannot erase the keyboard target")
+        key(36)
+        check(opened == ["test.6"], "Return must open Cockpit Tools, never the first icon")
+        buttons.last!.mouseEntered(with: hover)
+        key(49, flags: .option)
+        check(revealed == ["test.6"], "Options hover cannot redirect a reveal")
+        // Full Keyboard Access can change the first responder independently
+        // of the arrow-key selection. Both actions must follow actual focus.
+        check(panel.makeFirstResponder(buttons[5]), "Move native keyboard focus")
+        key(36)
+        key(49, flags: .option)
+        check(opened.last == BadgeState.weChat && revealed.last == BadgeState.weChat,
+              "An old highlight cannot redirect activation or reveal from the focused button")
+        check(panel.makeFirstResponder(buttons.last!), "Focus the options button")
+        key(49, flags: .option)
+        key(36)
+        check(settings == 1 && opened.count == 2 && revealed.count == 2,
+              "Focused options only opens settings on an ordinary activation")
+        settings = 0
+        highlight(6)
+        opened.removeAll()
+        revealed.removeAll()
+        check(!key(36, elsewhere: true) && !key(53, elsewhere: true), "No handling keys outside the row")
+        let detached = DrawerKey()
+        detached.code = 36
+        check(!handleKey(detached) && !key(13, "w", elsewhere: true), "Reject detached and foreign events")
+        check(highlighted == 6 && opened.isEmpty, "Foreign keys cannot affect the drawer")
+
+        check(key(115) && highlighted == 0 && scroll.documentVisibleRect.minX == 0, "Home shows the first item")
+        check(key(119) && highlighted == 11 && scroll.documentVisibleRect.contains(buttons[11].frame),
+              "End shows the last icon")
+        check(key(48) && highlighted == 12, "Tab reaches options")
+        check(key(48, flags: .shift) && highlighted == 11, "Shift-Tab returns to the final icon")
+        check(key(124) && key(124) && highlighted == 0, "Arrow wraparound through settings")
+        check(key(123) && highlighted == 12, "Reverse arrow reaches settings")
+
+        check(key(13, "W", flags: .shift) && highlighted == 4, "Case-insensitive name lookup")
+        check(key(13, "w") && highlighted == 5, "Repeat a letter to cycle matching names")
+        check(key(13, "w") && highlighted == 4, "Repeated-letter lookup wraps")
+        check(key(14, "e") && highlighted == 5, "Additional letters refine the prefix")
+        updateBadges([BadgeState.weChat: "8"])
+        check(buttons[5].searchName == "wechat" && buttons[10].searchName == "delta",
+              "Search excludes the live count, numbered suffix and status detail")
+        time += 1
+        check(key(8, "c") && highlighted == 6, "A pause starts a new prefix")
+        check(key(31, "o") && key(3, "f") && highlighted == 7, "A longer prefix moves to Coffee")
+        time += 1
+        check(key(8, "ＣＡＦＥ") && highlighted == 8, "Width and accents do not block name lookup")
+        time += 1
+        check(key(49, "微信") && highlighted == 9, "Committed CJK text takes precedence over the physical key")
+        time += 1
+        key(0, "SecretDetail")
+        key(0, "8")
+        key(0, "System")
+        key(0, "Tuckbar")
+        check(highlighted == 9, "No search matches on details, badges, system labels or options")
+        for flags: NSEvent.ModifierFlags in [.command, .option, .control, [.command, .shift]] {
+            key(13, "w", flags: flags)
+        }
+        key(13, "w", repeated: true)
+        key(36, flags: .shift)
+        key(49, flags: [.shift, .option])
+        key(36, repeated: true)
+        key(49, flags: .option, repeated: true)
+        check(highlighted == 9 && opened.isEmpty && revealed.isEmpty && settings == 0,
+              "Typing, modifiers and repeats never activate anything")
+        key(36, flags: .option)
+        check(revealed == ["test.9"], "Explicit Option+Return reveals the selected app")
+        key(36)
+        check(opened == ["test.9"], "Explicit Return opens the selected app")
+        key(115)
+        key(8, "c")
+        let oldButton = buttons[2], oldOptions = buttons.last!
+        let oldPrimary = oldButton.activate, oldSecondary = oldButton.context, oldReveal = oldButton.reveal
+        let oldSettings = oldOptions.activate
+        key(53)
+        check(buttons.isEmpty && highlighted == nil && typeAhead == nil && !isVisible,
+              "Escape closes the drawer and clears the selection")
+        build()
+        oldPrimary()
+        oldSecondary?()
+        oldReveal?()
+        oldSettings()
+        oldButton.activate()
+        oldOptions.activate()
+        check(opened == ["test.9"] && revealed == ["test.9"] && settings == 0,
+              "Callbacks retained across close and reopen must be inert")
+        key(31, "o")
+        check(highlighted == nil, "Reopening does not inherit the previous prefix")
+        check(globalMonitor == nil && localMonitor == nil && !isVisible, "The keyboard test stayed offscreen")
+        close()
+        print("Drawer keyboard passed \(checks) checks.")
+    }
+
     func checkTemporaryReveal() {
         let ids = ["example.first", BadgeState.weChat, "com.apple.menuextra.clock", "example.first"]
         let entries = ids.enumerated().map { index, id in
@@ -36,9 +211,11 @@ private extension Drawer {
         }
         // Dispatch only to this offscreen row. No event enters the application queue.
         @MainActor func key(_ code: UInt16, _ flags: NSEvent.ModifierFlags = .option) -> Bool {
-            handleKey(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags,
-                                       timestamp: 0, windowNumber: 0, context: nil, characters: "",
-                                       charactersIgnoringModifiers: "", isARepeat: false, keyCode: code)!)
+            let event = DrawerKey()
+            event.destination = panel
+            event.code = code
+            event.flags = flags
+            return handleKey(event)
         }
         func mouse(_ flags: NSEvent.ModifierFlags, type: NSEvent.EventType = .leftMouseDown) -> NSEvent {
             NSEvent.mouseEvent(with: type, location: .zero, modifierFlags: flags, timestamp: 0,
@@ -83,7 +260,7 @@ private extension Drawer {
         buttons[3].mouseEntered(with: hover)
         precondition(buttons[3].toolTip == "Item 3" && buttons[3].accessibilityHelp() != help)
         highlight(4)
-        precondition(!key(49) && buttons[4].reveal == nil && key(36, []) && settings == 1)
+        precondition(key(49) && buttons[4].reveal == nil && settings == 0 && key(36, []) && settings == 1)
         system.performClick(nil)
         system.mouseDown(with: mouse([.control, .option]))
         system.rightMouseDown(with: mouse(.option, type: .rightMouseDown))
@@ -91,7 +268,7 @@ private extension Drawer {
         close()
         panel.contentView = makeContent(entries, widthLimit: 500, open: { item, _ in opened.append(item.bundleID) },
                                         options: { _ in preconditionFailure() })
-        precondition(!key(36) && !buttons[0].revealIfRequested(mouse(.option)))
+        precondition(key(36) && opened == [ids[1], ids[2]] && !buttons[0].revealIfRequested(mouse(.option)))
         precondition(buttons[2].revealIfRequested(mouse(.option)) && systemRequests == 4)
         precondition(key(49, []) && opened == [ids[1], ids[2], ids[0]])
         precondition(!isVisible && globalMonitor == nil && localMonitor == nil)

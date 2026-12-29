@@ -5,6 +5,10 @@
 private var organizerChinese = false
 func L(_ english: String, _ chinese: String) -> String { organizerChinese ? chinese : english }
 
+private final class ComposingEditor: NSTextView {
+    override func hasMarkedText() -> Bool { true }
+}
+
 @main
 @MainActor
 enum IconOrganizerTests {
@@ -87,6 +91,9 @@ private extension IconOrganizer {
         let disabled = arrow(left, 1)
         check(!disabled.isEnabled && disabled.toolTip == locked.note && token(left, 1) == nil &&
               !requestMove(locked.id, toDrawer: true), "a locked item has an explanation and no move action")
+        check(disabled.accessibilityLabel()?.contains(locked.name) == true &&
+              disabled.accessibilityLabel()?.contains(locked.note!) == true,
+              "a locked control announces the app and the reason")
         check(token(left, -1) == nil && token(right, 20) == nil, "reject invalid row indexes")
         let valid = token(left, 0)!
         check(valid != app.id && !valid.contains(app.name), "dragging puts only an opaque token on the pasteboard")
@@ -114,40 +121,90 @@ private extension IconOrganizer {
         update([locked, chat])
         update(items)
         check(!accept(right, source: left, token: stale), "reappearing IDs cannot revive a stale drag")
+        let interrupted = token(left, 0)!
+        check(token(left, 1) == nil && !accept(right, source: left, token: interrupted),
+              "a failed drag on a locked row cannot leave the previous drag available")
         let replaced = token(left, 0)!
+        drawer.targeted = true
         let replacement = token(left, 0)!
-        check(!accept(right, source: left, token: replaced) && replacement != replaced,
-              "a replacement drag invalidates the old token")
+        check(!drawer.targeted && !accept(right, source: left, token: replaced) && replacement != replaced,
+              "a replacement drag clears the old highlight and invalidates the old token")
         search.stringValue = "  REAd "
         filterChanged()
         check(!accept(right, source: left, token: replacement) && left.numberOfRows == 1 &&
               right.numberOfRows == 0 && !drawer.empty.isHidden && bar.count.stringValue == "1 / 2",
               "search filters both sides and invalidates an in-progress drag")
+        check(drawer.empty.stringValue == L("Drag an app here", "将应用拖到这里") &&
+              accept(right, source: left, token: token(left, 0)),
+              "a filtered destination still offers and accepts a drop")
+        search.stringValue = "NoSuchApp"
+        filterChanged()
+        check(bar.empty.stringValue == L("No matching apps", "没有匹配的应用") &&
+              drawer.empty.stringValue == bar.empty.stringValue, "an empty search offers no impossible drop")
         search.stringValue = "聊天"
         filterChanged()
         check(right.numberOfRows == 1 && left.numberOfRows == 0, "search understands Chinese app names")
+        let editor = NSTextView()
+        let enter = #selector(NSResponder.insertNewline(_:))
+        let down = #selector(NSResponder.moveDown(_:))
+        let searchMoves = moves().count
+        check(!control(search, textView: ComposingEditor(), doCommandBy: enter),
+              "Return belongs to the input method during composition")
+        check(control(search, textView: editor, doCommandBy: enter) &&
+              drawer.selectedEntry?.id == chat.id && window.firstResponder === right && moves().count == searchMoves,
+              "Return focuses the match without moving it")
+        search.stringValue = "com.apple.system"
+        filterChanged()
+        check(control(search, textView: editor, doCommandBy: down) &&
+              bar.selectedEntry?.id == locked.id && left.onMove?() == false && moves().count == searchMoves,
+              "a locked search result stays inspectable but cannot move")
         search.stringValue = ""
         filterChanged()
+        update([locked, chat])
+        check(control(search, textView: editor, doCommandBy: down) && drawer.selectedEntry?.id == chat.id,
+              "Down prefers a movable match over a locked one")
+        update(items)
         let before = moves().count
+        window.makeFirstResponder(left)
         left.selectRowIndexes([0], byExtendingSelection: false)
         left.keyDown(with: key(124))
         check(moves().count == before + 1 && moves().last == app.id + " right",
               "Right Arrow sends a selected menu app to Tuckbar")
         let moved = Entry(id: app.id, name: app.name, icon: app.icon, inDrawer: true, note: nil, movable: true)
+        let updating = Entry(id: app.id, name: app.name, icon: app.icon, inDrawer: false,
+                             note: L("Updating the second row…", "正在更新第二排…"), movable: false)
+        update([updating, locked, chat])
+        check(bar.selectedEntry?.id == app.id && token(left, 0) == nil,
+              "the selection survives an intermediate locked snapshot without allowing another move")
         update([locked, chat, moved])
-        check(drawer.selectedEntry?.id == app.id, "the moved app stays selected across the controller update")
+        check(drawer.selectedEntry?.id == app.id && bar.selectedEntry == nil && window.firstResponder === right,
+              "the moved app stays selected after the asynchronous update commits")
         right.keyDown(with: key(123))
         check(moves().count == before + 2 && moves().last == app.id + " left",
               "Left Arrow sends the selected app back")
         update(items)
+        left.selectRowIndexes([0], byExtendingSelection: false)
+        right.selectRowIndexes([0], byExtendingSelection: false)
+        check(bar.selectedEntry == nil && drawer.selectedEntry?.id == chat.id,
+              "only the most recently selected row is highlighted")
+        search.stringValue = "Reader"
+        filterChanged()
+        check(window.performKeyEquivalent(with: key(53)) && search.stringValue.isEmpty &&
+              left.numberOfRows == 2 && right.numberOfRows == 1,
+              "Escape clears the filter before closing the organizer")
         let cell = self.tableView(left, viewFor: left.tableColumns[0], row: 0)!
         let button = cell.subviews.compactMap { $0 as? NSButton }.first!
         check(button.isEnabled && button.accessibilityLabel() ==
               L("Add Reader to the second row", "将Reader添加到第二排"), "the add control is explicit")
         check(arrow(right, 0).accessibilityLabel() ==
               L("Remove 聊天 Chat from the second row", "从第二排移除聊天 Chat"), "the remove control is explicit")
-        button.performClick(nil)
+        withExtendedLifetime(cell) { button.performClick(nil) }
         check(moves().count == before + 3 && moves().last == app.id + " right", "click fires once")
+        update([updating, locked, chat])
+        right.selectRowIndexes([0], byExtendingSelection: false)
+        update([locked, chat, moved])
+        check(drawer.selectedEntry?.id == chat.id, "a later selection wins over an earlier move")
+        checkDoubleClick(app, moved: moved, locked: locked, chat: chat, moves: moves)
         update([app, locked])
         layout()
         check(right.numberOfRows == 0 && !drawer.empty.isHidden &&
@@ -165,10 +222,63 @@ private extension IconOrganizer {
         layout()
         check(left.numberOfRows == 40 && left.bounds.height > left.visibleRect.height,
               "a long list scrolls instead of growing the window")
+        search.stringValue = "Example 39"
+        filterChanged()
+        _ = control(search, textView: editor, doCommandBy: enter)
+        _ = window.performKeyEquivalent(with: key(53))
+        layout()
+        check(bar.selectedEntry?.id == "test.39" && left.visibleRect.intersects(left.rect(ofRow: 39)),
+              "clearing a filter keeps the selected result in view")
         refreshItems()
         check(refreshes() == 1, "refresh invokes the controller")
         let closing = token(left, 0)!
         close()
         check(!isVisible && !accept(right, source: left, token: closing), "closing cancels live drags")
+    }
+
+    func checkDoubleClick(_ app: Entry, moved: Entry, locked: Entry, chat: Entry, moves: () -> [String]) {
+        func check(_ value: Bool, _ message: String) { IconOrganizerTests.check(value, message) }
+        func secondClick(_ table: NSTableView, row: Int) -> NSEvent {
+            let rect = table.rect(ofRow: row)
+            let point = table.convert(NSPoint(x: rect.midX, y: rect.midY), to: nil)
+            return NSEvent.mouseEvent(with: .leftMouseDown, location: point, modifierFlags: [],
+                                      timestamp: 0, windowNumber: 0, context: nil, eventNumber: 0,
+                                      clickCount: 2, pressure: 1)!
+        }
+        let left = bar.table, right = drawer.table
+        let next = Entry(id: "com.test.next", name: "Next", icon: app.icon, inDrawer: false, note: nil, movable: true)
+        let before = moves().count
+        // Simulate the first click callback directly. Only the second event
+        // goes through mouseDown, avoiding AppKit's live mouse tracking loop.
+        update([app, next, chat])
+        left.onClick?(0, 1)
+        update([next, app, chat])
+        left.mouseDown(with: secondClick(left, row: 0))
+        left.onClick?(1, 1)
+        update([locked, chat])
+        update([locked, app, chat])
+        left.mouseDown(with: secondClick(left, row: 1))
+        left.onClick?(0, 1)
+        left.mouseDown(with: secondClick(left, row: 0))
+        check(moves().count == before, "stale clicks and double-clicks on locked rows do nothing")
+        left.onClick?(1, 1)
+        update([locked, app])
+        left.mouseDown(with: secondClick(left, row: 1))
+        check(moves().count == before + 1 && moves().last == app.id + " right",
+              "a row double-click moves one app through an unrelated refresh")
+        update([locked, chat, moved])
+        right.onClick?(1, 1)
+        right.mouseDown(with: secondClick(right, row: 1))
+        check(moves().count == before + 2 && moves().last == app.id + " left",
+              "a double-click on a drawer app moves it back")
+        update([app, next])
+        let first = tableView(left, viewFor: left.tableColumns[0], row: 0)!
+        first.subviews.compactMap { $0 as? NSButton }.first!.performClick(nil)
+        update([next, moved])
+        let exposed = tableView(left, viewFor: left.tableColumns[0], row: 0)!
+        exposed.subviews.compactMap { $0 as? NSButton }.first!.mouseDown(with: secondClick(left, row: 0))
+        left.mouseDown(with: secondClick(left, row: 0))
+        check(moves().count == before + 3 && moves().last == app.id + " right",
+              "a second click cannot move the next app exposed beneath the button")
     }
 }

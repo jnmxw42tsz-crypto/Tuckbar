@@ -17,6 +17,6 @@ cat Sources/AppController.swift Sources/NativeSelection.swift Sources/Visibility
 xcrun swiftc -swift-version 5 -warnings-as-errors -parse-as-library -module-cache-path "$cache" \
     -target "$(uname -m)-apple-macosx$minimum" \
     Sources/BarInventory.swift Sources/BarLayout.swift Sources/BarPolicy.swift Sources/ClassicLayout.swift \
-    Sources/Mark.swift Sources/MenuHint.swift Sources/SetupWindow.swift Sources/OrganizerPolicy.swift \
+    Sources/Mark.swift Sources/MenuHint.swift Sources/RowShortcut.swift Sources/SetupWindow.swift Sources/OrganizerPolicy.swift \
     Sources/NativeSession.swift Sources/NativeSwitches.swift "$work/Controller.swift" -o "$work/check"
 "$work/check" "$work"

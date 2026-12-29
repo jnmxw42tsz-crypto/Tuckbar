@@ -68,7 +68,7 @@ enum OrganizerPolicyTests {
                        MenuItemRef("", "Empty"), MenuItemRef("invalid id", "Spaces")]
         let apps = [first, second, copy, alpha, meter, meter] + ignored
         let result = entries(apps, extras: [group, group, ignored[2], MenuItemRef("extra.app", "Other")],
-                             drawer: [first.bundleID, group.bundleID, meter.bundleID, "missing.app"],
+                             drawer: [first.bundleID, meter.bundleID, "missing.app"],
                              pins: [copy.bundleID, "missing.app"])
         precondition(result.count == 5 && result.first?.name == "Alpha")
         precondition(result.map(\.id) == [alpha.bundleID, group.bundleID, meter.bundleID, copy.bundleID, first.bundleID])
@@ -79,9 +79,17 @@ enum OrganizerPolicyTests {
         for fixed in result[1...2] {
             precondition(!fixed.movable && fixed.note?.isEmpty == false)
         }
-        precondition(result[1].inDrawer && !result[2].inDrawer)
-        let nativeFixed = entries([meter], extras: [group, group], native: true)
-        precondition(nativeFixed.count == 2 && nativeFixed.allSatisfy { !$0.inDrawer && !$0.movable })
+        precondition(!result[1].inDrawer && !result[2].inDrawer)
+        // A hidden Control Center group has no usable button in either column.
+        let hidden = entries(apps, extras: [group, group], drawer: [first.bundleID, group.bundleID],
+                             pins: [copy.bundleID, "missing.app"])
+        precondition(hidden.map(\.id) == result.map(\.id).filter { $0 != group.bundleID })
+        precondition(hidden.filter(\.inDrawer).map(\.id) == [first.bundleID])
+        for (native, paused) in [(true, false), (false, true), (true, true)] {
+            let fixed = entries([meter], extras: [group, group], native: native, paused: paused)
+            precondition(fixed.map(\.id) == [group.bundleID, meter.bundleID])
+            precondition(fixed.allSatisfy { !$0.inDrawer && !$0.movable && $0.note != nil })
+        }
         precondition(entries([], drawer: [first.bundleID], pins: [copy.bundleID]).isEmpty)
         let nameless = MenuItemRef("test.empty", " \n ")
         precondition(entries([nameless]).first?.name == nameless.bundleID)
@@ -111,7 +119,7 @@ enum OrganizerPolicyTests {
         precondition(!held.inDrawer && held.movable && held.note != nil)
         for pins in [[String](), [id]] {
             let locked = entries([app], pins: pins, native: true, unavailable: selected)[0]
-            precondition(!locked.inDrawer && !locked.movable && locked.note == L("No independent macOS switch available", "没有可单独操作的 macOS 开关"))
+            precondition(!locked.inDrawer && !locked.movable && locked.note == L("No separate macOS switch", "没有可单独操作的 macOS 开关"))
             let shared = entries([app], drawer: selected, pins: pins, native: true, unavailable: selected)[0]
             precondition(shared.inDrawer && !shared.movable && shared.note == locked.note)
             let paused = entries([app], pins: pins, native: true, paused: true)[0]

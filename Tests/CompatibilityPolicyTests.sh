@@ -15,8 +15,8 @@ plutil() {
     case "$2" in
         CFBundleIdentifier) echo local.tuckbar.MenuDrawer ;;
         CFBundleExecutable) echo Tuckbar ;;
-        CFBundleShortVersionString) echo 1.4.3 ;;
-        CFBundleVersion) echo 14 ;;
+        CFBundleShortVersionString) echo 1.4.4 ;;
+        CFBundleVersion) echo 16 ;;
         LSMinimumSystemVersion) echo 12.0 ;;
         *) fail 'Unknown plist field' ;;
     esac
@@ -45,7 +45,7 @@ rosetta_installed() {
 }
 run_diagnostic() {
     echo "run $1" >> "$work/log"
-    echo "Tuckbar 1.4.3 (14) arch=$1 macOS=$fixture_os mode=$reported_mode"
+    echo "Tuckbar 1.4.4 (16) arch=$1 macOS=$fixture_os mode=$reported_mode"
     if [[ $extra_line == yes ]]; then echo 'unexpected line'; fi
 }
 

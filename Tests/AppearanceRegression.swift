@@ -26,7 +26,7 @@ final class TestButton: NSObject {
 @MainActor
 final class NSStatusItem {
     static let squareLength: CGFloat = -2
-    let button: TestButton? = TestButton()
+    var button: TestButton? = TestButton()
     var length = squareLength
 }
 
@@ -47,8 +47,9 @@ enum TuckbarMark {
 
 final class Drawer {
     var values = [String: String]()
+    var widthChanges = [CGFloat]()
     func updateBadges(_ values: [String: String]) { self.values = values }
-    func statusImageWidthChanged(by delta: CGFloat) {}
+    func statusImageWidthChanged(by delta: CGFloat) { widthChanges.append(delta) }
 }
 
 struct MenuItemRef {
@@ -172,9 +173,28 @@ enum AppearanceRegression {
         source.publish([second: "5"])
         await drain()
         verify([second: "5"], "5", dark: true, "Tuckbar · Beta · 5 unread")
+        let widthChanges = drawer.widthChanges
+        let next = TestButton()
+        status.button = next
+        center.restoreButton()
+        await drain()
+        check(next.image?.badge == "5" && next.image?.dark == false && next.writes == 1,
+              "The replacement button should immediately show the existing count")
+        check(next.label == "Tuckbar · Beta · 5 unread" && next.toolTip == next.label,
+              "Replacement button lost its spoken description")
+        next.effectiveAppearance = NSAppearance(named: .darkAqua)!
+        await drain()
+        check(next.writes == 2 && next.image?.dark == true, "Replacement lost its appearance observer")
+        next.image = nil
+        center.restoreButton()
+        await drain()
+        check(next.image?.badge == "5" && next.writes == 4 && drawer.widthChanges == widthChanges,
+              "Restoring an unchanged count must not shift the tray exclusion region")
         center.stop()
         await drain()
-        verify([:], nil, dark: true, "Tuckbar")
-        print("Badge appearance passed. Repeated KVO, both contrasts, owner changes, clearing and restart.")
+        check(center.values.isEmpty && drawer.values.isEmpty && next.label == "Tuckbar" &&
+              next.image?.badge == nil && status.length == NSStatusItem.squareLength,
+              "Clear after reattachment failed")
+        print("Badge appearance passed. Both contrasts, button replacement, image loss, clearing and restart.")
     }
 }

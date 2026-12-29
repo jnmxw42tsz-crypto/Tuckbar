@@ -37,6 +37,28 @@ enum DirectPressTests {
         check(original.replacement(in: [sibling]) == nil, "Different control at the same position")
         check(blank.replacement(in: [Button(2, id: "")]) == nil, "Empty identifiers cannot match")
         check(original.replacement(in: []) == nil, "Hidden host has no verifiable replacement")
+
+        func matches(_ item: Button, system: Bool = false, fromHit: Bool = false,
+                     role: String? = kAXButtonRole, identifier: AnyObject = "menu" as NSString,
+                     subrole: String? = nil, enabled: AnyObject = NSNull()) -> Bool {
+            DirectPressResult.matches(item, system: system, fromHit: fromHit, role: role,
+                                      identifier: identifier, subrole: subrole, enabled: enabled)
+        }
+        check(matches(original, identifier: " menu\n" as NSString), "Match normalized discovery identity")
+        check(matches(blank, identifier: NSNull()), "Retained anonymous control still has no identifier")
+        check(!matches(original, identifier: NSNull()) && !matches(blank), "Identity appeared or disappeared")
+        check(!matches(original, identifier: "other" as NSString), "Same handle acquired another identifier")
+        check(!matches(blank, identifier: NSNumber(value: 7)), "A malformed identifier is never blank")
+        check(!matches(original, enabled: NSNumber(value: false)), "A disabled control cannot be pressed")
+        check(!matches(original, enabled: "yes" as NSString), "Reject a malformed enabled flag")
+        check(!matches(original, role: nil) && !matches(original, role: kAXWindowRole), "Unexpected role")
+        check(matches(original, fromHit: true, role: kAXMenuBarItemRole, subrole: "AXMenuExtra"),
+              "A hit-tested extra still matches")
+        check(!matches(original, fromHit: true, role: kAXMenuBarItemRole) &&
+              !matches(original, fromHit: true, subrole: "AXMenuExtra"), "Unexpected extra role or subrole")
+        check(matches(original, system: true, role: kAXMenuBarItemRole, identifier: original.bundleID as NSString)
+              && !matches(original, system: true, role: kAXMenuBarItemRole),
+              "System controls use the full menu extra identifier")
         check(DirectPressResult.secondaryRefusal(.success, actions: [kAXPressAction]) == .unsupported,
               "A primary-only button can silently accept an unsupported secondary request")
         check(DirectPressResult.secondaryRefusal(.success, actions: []) == .unsupported,
@@ -74,12 +96,17 @@ enum DirectPressTests {
         expect((.success, [menu]), showMenu: .failure, .refused, [menu], "Ambiguous menu failure")
         expect((.success, [menu]), showMenu: .actionUnsupported, .unsupported, [menu], "Menu refused")
         expect((.success, [menu, press]), .handled, [press], "Prefer the advertised primary action")
-        expect((.success, [menu, press]), primary: .actionUnsupported, .handled, [press, menu],
-               "Explicit refusal permits the other advertised action")
+        expect((.success, [menu, press]), primary: .actionUnsupported, .unsupported, [press],
+               "An explicit refusal can offer only the original, never dispatch a second app action")
+        expect((.success, [menu, press]), primary: .notImplemented, .unsupported, [press],
+               "An unimplemented primary cannot turn into a second gesture")
         expect((.success, [press]), primary: .notImplemented, .unsupported, [press], "No menu fallback")
         expect((.success, [press, menu]), primary: .cannotComplete, .handled, [press], "Modal timeout")
         expect((.success, [press, menu]), primary: .failure, .refused, [press], "Nonspecific refusal")
-        expect((.success, [press, menu]), primary: .invalidUIElement, .stale, [press], "Stale dispatch")
+        expect((.success, [press, menu]), primary: .invalidUIElement, .refused, [press],
+               "Losing an app button during dispatch must not re-press its replacement")
+        expect((.success, [menu]), secondary: true, showMenu: .invalidUIElement, .refused, [menu],
+               "Losing a secondary button during dispatch is terminal too")
         expect((.invalidUIElement, []), .stale, [], "A stale action list cannot authorize a reveal")
         expect(nil, .refused, [], "Cancelled or failed preflight")
         expect((.success, nil), .handled, [press], "Missing names cannot establish refusal")
@@ -89,14 +116,28 @@ enum DirectPressTests {
         expect((.success, []), system: true, .handled, [press], "Keep system primary behavior")
         expect((.success, [menu]), system: true, primary: .actionUnsupported, .handled, [press, menu],
                "Keep system fallback behavior")
+        expect((.invalidUIElement, nil), system: true, primary: .actionUnsupported, .refused, [press],
+               "A stale fallback action list must never retry the original system press")
+        var dispatched = [String]()
+        let staleFallback = DirectPressResult.hostedPress(secondary: false, system: true, readActions: {
+            (.success, [menu])
+        }, perform: { action in
+            if action == menu { return .stale } // Failed setup before sending AXShowMenu.
+            dispatched.append(action)
+            return .unsupported
+        })
+        check(dispatched == [press] && staleFallback == .refused,
+              "A stale system menu setup cannot reopen the replacement path")
+        expect((.invalidUIElement, nil), secondary: true, system: true, .stale, [],
+               "A stale system menu handle before any dispatch remains refreshable")
         expect((.success, [press]), secondary: true, .unsupported, [], "Never convert a right click")
         expect((.success, [menu]), secondary: true, .handled, [menu], "Right click opens the menu")
 
-        let stale = DirectPressResult.action(.invalidUIElement)
+        let stale = DirectPressResult.stale
         check(stale.canRefresh(original, uniqueID: true), "Invalid handles may be refreshed")
         check(!stale.canRefresh(original, uniqueID: false), "Original identifier was ambiguous")
         check(!stale.canRefresh(blank, uniqueID: true), "Missing original identifier")
-        for error in [AXError.success, .cannotComplete, .failure, .actionUnsupported,
+        for error in [AXError.success, .cannotComplete, .failure, .actionUnsupported, .invalidUIElement,
                       .illegalArgument, .apiDisabled, .notImplemented, .attributeUnsupported] {
             let result = DirectPressResult.action(error)
             check(!result.canRefresh(original, uniqueID: true), "Never replay after \(error)")
@@ -112,11 +153,12 @@ enum DirectPressTests {
         for result in results {
             check(MenuAccess.reply(result, ticket: ticket, deadline: deadline, uniqueOriginal: true, now: now) == result,
                   "Preserve a timely reply")
+            let mayReveal = result == .unsupported || result == .stale
             let unsafe = MenuAccess.reply(result, ticket: ticket, deadline: deadline, uniqueOriginal: false, now: now)
-            check(unsafe == (result == .unsupported ? .refused : result),
+            check(unsafe == (mayReveal ? .refused : result),
                   "A replacement or ambiguous original cannot authorize reveal")
             let late = MenuAccess.reply(result, ticket: ticket, deadline: deadline, uniqueOriginal: true, now: deadline)
-            check(late == (result == .unsupported ? .refused : result),
+            check(late == (mayReveal ? .refused : result),
                   "The watchdog deadline rules out a delayed fallback")
         }
         ticket.cancel()

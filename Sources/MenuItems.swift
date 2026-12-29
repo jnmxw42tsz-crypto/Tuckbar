@@ -1,8 +1,8 @@
 import AppKit
 import ApplicationServices
 
-/// Only a confirmed invalid handle can start a fresh lookup. A modal menu
-/// can hold its action callback until dismissal, making a timeout ambiguous.
+/// Only an invalid handle *before* dispatch can start a fresh lookup.
+/// A button can disappear as its app handles the first press.
 enum DirectPressResult {
     case handled, stale, refused, unsupported
 
@@ -11,7 +11,6 @@ enum DirectPressResult {
     static func action(_ result: AXError) -> Self {
         switch result {
         case .success, .cannotComplete: return .handled
-        case .invalidUIElement: return .stale
         case .actionUnsupported, .notImplemented: return .unsupported
         default: return .refused
         }
@@ -40,14 +39,31 @@ enum DirectPressResult {
             }
             // A modal timeout can mean the press already succeeded.
             let primary = perform(kAXPressAction)
-            guard primary == .unsupported else { return primary }
+            // A refused app action can offer the original for a manual
+            // click. Only system controls keep their legacy menu fallback.
+            guard system, primary == .unsupported else { return primary }
         }
         guard let (status, names) = readActions() else { return .refused }
-        return secondaryRefusal(status, actions: names) ?? perform(kAXShowMenuAction)
+        let result = secondaryRefusal(status, actions: names) ?? perform(kAXShowMenuAction)
+        // The system fallback follows an attempted primary press. Even if
+        // its menu lookup goes stale, never replay that press on a replacement.
+        return !secondary && result == .stale ? .refused : result
     }
 
     func canRefresh(_ item: some DirectPressTarget, uniqueID: Bool) -> Bool {
         self == .stale && uniqueID && !item.identifier.isEmpty
+    }
+
+    /// The original AX handle can outlive its identity. A contradictory
+    /// field is not an invalid handle and cannot authorize a replacement.
+    static func matches(_ item: some DirectPressTarget, system: Bool, fromHit: Bool,
+                        role: String?, identifier: AnyObject, subrole: String?, enabled: AnyObject) -> Bool {
+        guard role == kAXMenuBarItemRole || (!system && !fromHit && role == kAXButtonRole),
+              !fromHit || subrole == "AXMenuExtra",
+              ClassicMenu.optionalField(identifier, as: String.self),
+              ClassicMenu.optionalField(enabled, as: Bool.self), enabled as? Bool != false else { return false }
+        let current = (identifier as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return current == (system ? item.bundleID : item.identifier)
     }
 }
 
@@ -255,7 +271,8 @@ enum MenuItems {
             items.append(MenuItemRef(bundleID: id, pid: entry.pid, name: name, detail: detail, slot: slot,
                                      frame: entry.frame, button: entry.element, identifier: identifier,
                                      fromHit: entry.placeholder, originalOwner: app,
-                                     singleHosted: complete && counts[entry.pid] == 1 && !entry.frame.isEmpty))
+                                     singleHosted: complete && counts[entry.pid] == 1 &&
+                                        OriginalAnchor.hitPoint(in: entry.frame) != nil))
         }
         // Filtering can remove an entire bundle from the host. Retain its
         // identities only while the original process still owns that bundle.
@@ -424,13 +441,14 @@ enum MenuItems {
             guard identifier == item.identifier else { continue }
             candidates.append(MenuItemRef(bundleID: item.bundleID, pid: pid, name: item.name,
                                           detail: item.detail, slot: item.slot, frame: entry.frame,
-                                          button: button, identifier: identifier, fromHit: entry.placeholder))
+                                          button: button, identifier: identifier, fromHit: entry.placeholder,
+                                          originalOwner: item.originalOwner))
         }
         return item.replacement(in: candidates)
     }
 
-    static func press(_ item: MenuItemRef, secondary: Bool, verifyIdentity: Bool = false,
-                      uniqueID: Bool = false, shouldProceed: () -> Bool) -> DirectPressResult {
+    static func press(_ item: MenuItemRef, secondary: Bool, uniqueID: Bool = false,
+                      shouldProceed: () -> Bool) -> DirectPressResult {
         if let origin = item.classic {
             // A classic status item belongs to its application's own extras
             // bar. No lookup or retry on this path may consult the host.
@@ -442,25 +460,21 @@ enum MenuItems {
         let system = item.bundleID.hasPrefix(extraPrefix)
         guard shouldProceed(), AXIsProcessTrusted(), !BarPolicy.nativeMeter(item.bundleID),
               let owner = NSRunningApplication(processIdentifier: item.pid), !owner.isTerminated,
-              owner.bundleIdentifier == (system ? agentID : item.bundleID) else { return .refused }
+              owner.bundleIdentifier == (system ? agentID : item.bundleID),
+              system || (item.originalOwner?.isTerminated == false &&
+                          item.originalOwner?.isEqual(owner) == true) else { return .refused }
         var pid: pid_t = 0
         let identity = AXUIElementGetPid(item.button, &pid)
         guard identity == .success else { return identity == .invalidUIElement ? .stale : .refused }
         guard pid == item.pid else { return .refused }
-        if system || item.fromHit || verifyIdentity {
-            var failure = DirectPressResult.refused
-            let keys = [kAXRoleAttribute, kAXIdentifierAttribute, kAXSubroleAttribute]
-            guard let values = read(item.button, keys, onFailure: {
-                if $0 == .invalidUIElement { failure = .stale }
-            }) else { return failure }
-            let role = values[0] as? String
-            guard role == kAXMenuBarItemRole || (!system && !item.fromHit && role == kAXButtonRole),
-                  !item.fromHit || values[2] as? String == "AXMenuExtra" else { return .stale }
-            if system || verifyIdentity {
-                let id = (values[1] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard id == (system ? item.bundleID : item.identifier) else { return .stale }
-            }
-        }
+        var failure = DirectPressResult.refused
+        let keys = [kAXRoleAttribute, kAXIdentifierAttribute, kAXSubroleAttribute, kAXEnabledAttribute]
+        guard let values = read(item.button, keys, onFailure: {
+            if $0 == .invalidUIElement { failure = .stale }
+        }) else { return failure }
+        guard DirectPressResult.matches(item, system: system, fromHit: item.fromHit,
+                                        role: values[0] as? String, identifier: values[1],
+                                        subrole: values[2] as? String, enabled: values[3]) else { return .refused }
         func readActions() -> (AXError, [String]?)? {
             guard shouldProceed(), !owner.isTerminated else { return nil }
             var names: CFArray?
@@ -564,8 +578,8 @@ enum MenuItems {
         let root = AXUIElementCreateApplication(owner)
         var hit: AXUIElement?
         var pid: pid_t = 0
-        guard !frame.isEmpty, AXUIElementSetMessagingTimeout(root, 0.15) == .success,
-              AXUIElementCopyElementAtPosition(root, Float(frame.midX), Float(frame.midY), &hit) == .success,
+        guard let point = OriginalAnchor.hitPoint(in: frame), AXUIElementSetMessagingTimeout(root, 0.15) == .success,
+              AXUIElementCopyElementAtPosition(root, Float(point.x), Float(point.y), &hit) == .success,
               let hit, AXUIElementGetPid(hit, &pid) == .success, pid == owner, !CFEqual(hit, root) else { return nil }
         return hit
     }
@@ -759,41 +773,34 @@ extension MenuItems {
     static func originalHost(for item: MenuItemRef, keepingHidden hidden: Set<String>) -> OriginalHost? {
         guard !hidden.contains(item.bundleID) else { return nil }
         let windows = bars(reuseSnapshot: false)
-        guard hasLiveBar(in: windows), !conflicts(in: windows, with: item, hidden: hidden) else { return nil }
+        guard membership(in: windows, of: item, hidden: hidden) == .eligible else { return nil }
         let live = windows.flatMap(\.buttons).filter { $0.pid == item.pid && !$0.placeholder }
         guard live.count == 1, let button = live.first, let group = button.group else { return nil }
         return OriginalHost(group: group, button: button.element, frame: button.frame)
     }
 
     static func temporaryConflict(for item: MenuItemRef, keepingHidden hidden: Set<String>) -> Bool {
-        let windows = bars()
-        guard hasLiveBar(in: windows) else { return false }
-        return conflicts(in: windows, with: item, hidden: hidden)
+        let windows = bars(reuseSnapshot: false)
+        return membership(in: windows, of: item, hidden: hidden) == .unavailable
     }
 
-    private static func conflicts(in windows: [Bar], with item: MenuItemRef, hidden: Set<String>) -> Bool {
-        let owners = hostCounts(in: windows)
-        guard owners[item.pid] == 1 else { return true }
-        for pid in owners.keys where pid != item.pid {
-            if let id = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier,
-               hidden.contains(id) || id == item.bundleID { return true }
+    private static func membership(in windows: [Bar], of item: MenuItemRef, hidden: Set<String>) -> OriginalIsolation {
+        let slots = hasLiveBar(in: windows) ? hostCounts(in: windows) : nil
+        return .membership(slots: slots, pid: item.pid, id: item.bundleID, hidden: hidden,
+                           currentOwner: currentOriginalOwner(item)) {
+            NSRunningApplication(processIdentifier: $0)?.bundleIdentifier
         }
-        return false
     }
 
     /// Read only the requested app's button and host membership. Never
     /// rebuild the catalog or treat an inactive duplicate as a real slot.
     static func temporaryFrames(for item: MenuItemRef, keepingHidden hidden: Set<String>) -> [CGRect] {
-        guard !hidden.contains(item.bundleID), AXIsProcessTrusted(),
-              let expected = item.originalOwner, !expected.isTerminated,
-              expected.processIdentifier == item.pid, expected.bundleIdentifier == item.bundleID,
-              let owner = candidate(item.pid), owner.bundleIdentifier == item.bundleID,
-              owner.isEqual(expected) else { return [] }
-        let windows = bars()
-        guard hasLiveBar(in: windows), !conflicts(in: windows, with: item, hidden: hidden) else { return [] }
+        guard !hidden.contains(item.bundleID) else { return [] }
+        let windows = bars(reuseSnapshot: false)
+        guard membership(in: windows, of: item, hidden: hidden) == .eligible else { return [] }
         let buttons = windows.flatMap(\.buttons)
         var result: [CGRect] = []
-        for entry in buttons where entry.pid == item.pid && !entry.frame.isEmpty && !entry.frame.isInfinite {
+        for entry in buttons where entry.pid == item.pid {
             let button: AXUIElement
             if entry.placeholder {
                 guard let hit = extraAt(entry.frame, pid: item.pid) else { continue }
@@ -801,17 +808,14 @@ extension MenuItems {
             } else {
                 button = entry.element
             }
-            guard let fields = read(button, [kAXRoleAttribute, kAXIdentifierAttribute], timeout: 0.09),
-                  let role = fields[0] as? String, role == kAXButtonRole || role == kAXMenuBarItemRole else { continue }
-            guard ClassicMenu.optionalField(fields[1], as: String.self) else { continue }
-            let id = (fields[1] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             // The host button and the app's AXMenuExtra can be distinct.
             // Both represent the sole slot of a single verified owner.
-            guard OriginalAnchor.compatible(item.identifier, id),
-                  CFEqual(button, item.button) || item.identifier.isEmpty || id.isEmpty || id == item.identifier
+            guard let control = OriginalControl(button, pid: item.pid, extra: entry.placeholder), !control.hidden,
+                  OriginalAnchor.compatible(item.identifier, control.identifier),
+                  OriginalAnchor.confirmsSlot(entry.frame, button: control.frame)
             else { continue }
             result.append(entry.frame)
         }
-        return owner.isTerminated ? [] : distinctFrames(result)
+        return currentOriginalOwner(item) ? distinctFrames(result) : []
     }
 }

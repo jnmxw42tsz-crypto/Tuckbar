@@ -281,6 +281,43 @@ enum StatusArtworkTests {
         check(!StatusArtwork(image: nil, mark: nil).needsDot, "An absent source invented a dot.")
     }
 
+    private static func checkEmbeddedDots() {
+        for type in [UTType.png, .tiff] {
+            for (owner, color, mark, label, conflict) in [
+                (chat, blue, ArtworkMark.blueDot, "blue dot", "red dot"),
+                (codex, blue, .blueDot, "蓝点", "红点"),
+                (weChat, red, .redDot, "红色圆点", "蓝色圆点")
+            ] {
+                let bytes = glyph(color, .disk, type: type)
+                let original = ArtworkFrame(owner: owner, data: bytes)
+                let matching = ArtworkFrame(owner: owner, data: bytes, buttonLabels: [label],
+                                            imageLabels: [label], previous: original)
+                check(original?.mark == mark && matching?.mark == mark &&
+                      matching?.bitmap?.pixels === original?.bitmap?.pixels &&
+                      matching?.presentation().image?.isTemplate == false && matching?.presentation().needsDot == false,
+                      "Preserve the original colored disk once, with or without matching labels.")
+                for (button, child) in [(["no dot"], []), ([], ["无状态点"]), ([conflict], []),
+                                        ([label], ["No status dot"]), (["无状态点"], [label]),
+                                        ([label], [conflict]), ([conflict], [label])] {
+                    for previous in [nil, matching] {
+                        let frame = ArtworkFrame(owner: owner, data: bytes, buttonLabels: button,
+                                                 imageLabels: child, previous: previous)
+                        check(frame?.mark == nil && frame?.presentation().image == nil,
+                              "Stale \(mark) survived button \(button), image \(child), cached \(previous != nil).")
+                    }
+                }
+                let accent = glyph(color, .square, type: type)
+                let quiet = ArtworkFrame(owner: owner, data: accent, imageLabels: ["no dot"])
+                check(quiet?.data == accent && quiet?.mark == nil && quiet?.presentation().image?.isTemplate == false,
+                      "A clear must preserve unrelated colored details.")
+            }
+        }
+        let count = ArtworkFrame(owner: weChat, data: glyph(red, .hollow, type: .png),
+                                 buttonLabels: ["no red dot"], imageLabels: ["badge 4"])
+        check(count?.mark == .embeddedCount("4") && count?.presentation().image != nil,
+              "Clearing a dot must leave an independently verified number intact.")
+    }
+
     private static func checkLabels() {
         for labels in [[], [""], ["WeChat"], ["ChatGPT", "0"], ["●"], ["syncing"]] {
             check(ArtworkMark.permitsAlternateArtwork(after: labels), "A neutral label blocked verified artwork.")
@@ -409,6 +446,7 @@ enum StatusArtworkTests {
         checkDecoding()
         checkGrayLabels()
         checkDots()
+        checkEmbeddedDots()
         checkLabels()
         checkBadgeHistory()
         checkPins()

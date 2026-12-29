@@ -41,6 +41,7 @@ final class ClassicBar: NSObject {
     private struct Fold {
         let targets: [MenuItemRef]
         let parked: [MenuItemRef]
+        let displaced: [MenuItemRef]
         let inventory: [MenuItemRef]
         let edge: CGFloat
         let tray: CGRect
@@ -305,23 +306,20 @@ final class ClassicBar: NSObject {
         // only identities already verified by the narrow survey below.
         let accountedFor = fold == nil && candidates.contains { $0.frame.isEmpty } &&
             layout.canPresentUnplaced(excluding: frame(divider, top: screen.frame.maxY))
-        let parked = layout.parkedIndices.compactMap { index -> MenuItemRef? in
-            let item = candidates[index]
-            if item.frame.isEmpty {
-                // A missing AX frame can also be a transient read failure.
-                // Do not mirror a recently visible button if its slot remains.
-                let visible = item.classic?.visibleInExtrasBar
-                if visible == true { return nil }
-                if !usableBar && !originalOverflow.contains(where: { $0.sameElement(as: item) }) { return nil }
-                if let before = witnessed.first(where: { $0.item.sameElement(as: item) }),
-                   !usableBar || before.remains(in: layout) { return nil }
-                if visible == nil && !accountedFor {
-                    guard let fold, fold.parked.contains(where: {
-                        $0.sameElement(as: item) && $0.classic?.visibleInExtrasBar == nil
-                    }) else { return nil }
-                }
-            }
-            return item
+        let outside = layout.parkedIndices.map { candidates[$0] }
+        let parked = outside.filter { item in
+            let reportedVisible = item.classic?.visibleInExtrasBar
+            guard reportedVisible != true else { return false }
+            // A stale AX read may have a nonempty offscreen position. Keep
+            // the last confirmed slot as a veto until it actually disappears.
+            if let before = witnessed.first(where: { $0.item.sameElement(as: item) }),
+               !usableBar || before.remains(in: layout) { return false }
+            guard item.frame.isEmpty else { return true }
+            guard usableBar || originalOverflow.contains(where: { $0.sameElement(as: item) }) else { return false }
+            if reportedVisible == false || accountedFor { return true }
+            return fold?.parked.contains {
+                $0.sameElement(as: item) && $0.classic?.visibleInExtrasBar == nil
+            } == true
         }
         // Even the slim separator may displace a button on a crowded bar.
         // Until a fold is confirmed, only carry forward overflow that already
@@ -331,7 +329,7 @@ final class ClassicBar: NSObject {
             originalOverflow = parked
             let seen = usableBar ? visible.map { Witness(item: candidates[$0], tray: layout.tray) } : []
             witnessed = seen + witnessed.filter { prior in
-                candidates.contains { $0.frame.isEmpty && $0.sameElement(as: prior.item) } &&
+                outside.contains { $0.sameElement(as: prior.item) } &&
                     (!usableBar || prior.remains(in: layout))
             }
         }
@@ -351,6 +349,7 @@ final class ClassicBar: NSObject {
         }
         if let fold {
             let targets = current(fold.targets, in: candidates)
+            let displaced = current(fold.displaced, in: parked)
             // A running app can add an extra without a workspace launch.
             // Survey the narrow bar again before claiming or stranding it.
             let unaccounted = candidates.contains { item in
@@ -370,10 +369,14 @@ final class ClassicBar: NSObject {
                 delay = 0.45
                 return
             }
+            // A target can move to a right-hand slot that another button
+            // also claims. A unique owner is not required to reject the fold.
             guard let wide = frame(divider, top: screen.frame.maxY), wide.width > 100,
                   targets.count == fold.targets.count,
-                  !visible.contains(where: { index in targets.contains { $0.sameElement(as: candidates[index]) } })
-            else { fallBack(.unverified); return }
+                  displaced.count == fold.displaced.count,
+                  targets.allSatisfy({
+                      $0.classic?.visibleInExtrasBar != true && !layout.hasVisibleSlot(at: $0.frame)
+                  }) else { fallBack(.unverified); return }
 
             // On some hosts the proxy adopts the wide length but keeps the
             // old slim origin. A right edge beyond the display is impossible.
@@ -395,7 +398,7 @@ final class ClassicBar: NSObject {
             verificationTimeout = nil
             if foldedCount > 0 { surveyedNewButton = false }
             retries.confirm()
-            let overflow = current(fold.parked, in: parked)
+            let overflow = current(fold.parked, in: parked) + displaced
             foldedCount = targets.count + max(0, overflow.count - row.count)
             placement = .verified
             row = overflow + targets
@@ -459,7 +462,17 @@ final class ClassicBar: NSObject {
             return
         }
         guard let divider, let button = divider.button else { fallBack(.misplaced); return }
-        fold = Fold(targets: group, parked: parked, inventory: candidates, edge: line.maxX, tray: trayRect,
+        // The slim divider can displace a button while its neighbor takes
+        // the same slot. Keep those identities separate from proven overflow
+        // until a wide scan confirms both the button and the vanished slot.
+        let occupied = witnessed.filter {
+            $0.item.frame.maxX <= line.maxX + 1 && $0.remains(in: layout)
+        }
+        let displaced = current(occupied.map(\.item), in: outside).filter {
+            !$0.frame.isEmpty && $0.classic?.visibleInExtrasBar != true
+        }
+        fold = Fold(targets: group, parked: parked, displaced: displaced, inventory: candidates,
+                    edge: line.maxX, tray: trayRect,
                     right: layout.rightSlots(after: line.maxX), protectedCount: layout.visibleProtectedCount)
         proposal = []
         button.title = ""

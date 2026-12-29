@@ -1,19 +1,19 @@
 # Releasing Tuckbar
 
-Tuckbar 1.4.3 (build 14) is a **GitHub pre-release**. It includes Apple silicon and universal app ZIPs, a source ZIP from the tag and a separate SHA-256 file for each archive. The app uses an ad hoc signature and has no Developer ID signature or Apple notarization. Explain this in the release notes because macOS may block the download.
+The **v1.4.4 pre-release (build 16)** includes Apple silicon and universal app ZIPs, a source ZIP from the tag and a SHA-256 file for each archive. Both apps use ad hoc signatures. State in the release notes that macOS may block the first launch because the apps lack Developer ID signing and Apple notarization.
 
 ## Check the tag and source
 
 1. Review the files intended for publication, including the [MIT license](../LICENSE), artwork and test fixtures. Keep private test records and signing material out of the commit.
-2. Check the version and build in [Info.plist](../Resources/Info.plist). Keep the bundle identifier stable and increment the build number for a revised binary. Keep [desktop checks](COMPATIBILITY.md#tuckbar-143-build-14) specific to the tested build.
-3. Tag the reviewed commit `v1.4.3`. Use a clean checkout of that tag on a Mac with Git and recent Xcode Command Line Tools. Keep published tags fixed.
+2. Check the version and build in [Info.plist](../Resources/Info.plist). Keep the bundle identifier stable and increment the build number for a revised binary. Record [build 16 checks](COMPATIBILITY.md#tuckbar-144-build-16) separately from the earlier build 15 results.
+3. Tag the reviewed commit `v1.4.4`. Use a clean checkout of that tag on a Mac with Git and recent Xcode Command Line Tools. Keep published tags fixed.
 
 Run the following from the checkout root.
 
 ```sh
 (
   set -eu
-  tag=v1.4.3
+  tag=v1.4.4
   bash Tools/release.sh source "$tag"
   cd "build/releases/Tuckbar-$tag-source"
   shasum -a 256 -c "Tuckbar-$tag-source.zip.sha256"
@@ -30,14 +30,14 @@ Use the verified source ZIP from the preceding step. Start in the checkout root.
 ```bash
 (
   set -euo pipefail
-  name=Tuckbar-v1.4.3
+  name=Tuckbar-v1.4.4
   cd build/releases
   mkdir "$name-adhoc"
   ditto -x -k "$name-source/$name-source.zip" "$name-adhoc"
   cd "$name-adhoc/$name"
   for arch in arm64 universal
   do
-    zip="Tuckbar-1.4.3-macOS-$arch.zip"
+    zip="Tuckbar-1.4.4-macOS-$arch.zip"
     if [ "$arch" = arm64 ]; then
       bash build.sh --arm64-only
       app=build/arm64/Tuckbar.app
@@ -65,8 +65,8 @@ The [bundle check](../Tools/verify-universal.sh) verifies signatures and deploym
 ## Verify and publish
 
 - Run the [compatibility check](COMPATIBILITY.md#check-another-build) against the app extracted from the final ZIP. Repeat the affected desktop checks on that build. Record native results and any skipped checks. Rosetta is an optional developer check only on macOS 27 or earlier. Do not require a translated run for Apple silicon releases.
-- Test an upgrade with the previous version closed. Confirm the new copy opens, preferences survive and the original icons return on quit. If macOS requests access again, follow the [permission troubleshooting steps](../README.md#troubleshooting).
-- Create a GitHub pre-release for the reviewed tag. Attach `Tuckbar-1.4.3-macOS-arm64.zip`, `Tuckbar-1.4.3-macOS-universal.zip` and `Tuckbar-v1.4.3-source.zip` plus each matching `.sha256` file. Each checksum must use just the adjacent ZIP filename. Describe the supported modes and any untested cases. Check both README files against the asset names and tag.
+- Quit the previous version before replacing it in Applications. Confirm the new copy opens, preferences survive and the original icons return on quit. If macOS prompts again, [renew Accessibility access](GUIDE.md#troubleshooting) for the installed copy and record the result.
+- Create a GitHub pre-release for the reviewed tag. Attach `Tuckbar-1.4.4-macOS-arm64.zip`, `Tuckbar-1.4.4-macOS-universal.zip` and `Tuckbar-v1.4.4-source.zip` plus each matching `.sha256` file. Each checksum must use just the adjacent ZIP filename. Describe the supported modes and any untested cases. Check both README files against the asset names and tag.
 - After publication, download all six files into a fresh folder and verify the three checksums there. Compare the downloaded ZIPs with the reviewed copies and the source tree with the tag. A successful checksum check leaves first launch from a browser download to be tested.
 
 ## Compare two builds on one Mac
@@ -85,20 +85,19 @@ done
 
 Both signatures should verify. The bundle identifier should stay the same and the build number should increase. An ad hoc signature can identify each build by a different code hash. A matching bundle identifier alone cannot establish whether macOS will retain Accessibility access.
 
-## Prepare a signed candidate
+## Prepare a Developer ID candidate
 
-Only proceed when the maintainer has authorized distribution and submission to Apple.
+This separate procedure is for a future release with Developer ID signing. Only proceed when the maintainer has authorized distribution and submission to Apple.
 
 - Check the tagged `LICENSE` and review any third-party notices needed for new dependencies or artwork.
 - Commit the public ten-character Developer Team ID on its own line in `Tools/ReleaseTeamID`. Keep the same team and bundle identifier for upgrades. Make these changes before tagging.
 - On the signing Mac, select the full Developer ID Application identity for that team and an existing `notarytool` Keychain profile. Set `TUCKBAR_SIGN_ID` to the full identity name, including the team in parentheses. Set `TUCKBAR_NOTARY_PROFILE` to the profile name. Keep all signing material and account credentials outside the repository.
-- Run the source procedure above. Check that `notarytool`, `stapler` and `syspolicy_check` are available.
+- Set `tag` to the approved release tag and use it in the source procedure above. Check that `notarytool`, `stapler` and `syspolicy_check` are available.
 
 **The next command uses the signing identity and uploads a signed ZIP to Apple.** Run it only on a trusted checkout after reviewing the tagged build scripts.
 
 ```sh
-tag=v1.4.3
-bash Tools/release.sh binary "$tag" --submit-to-apple
+bash Tools/release.sh binary "${tag:?Set tag to the approved Developer ID release tag}" --submit-to-apple
 ```
 
 The script verifies the signing identity, team, hardened runtime and secure timestamp for each architecture, then waits for an accepted notarization result. It staples the ticket to the app, rebuilds the ZIP, extracts that final archive and verifies both signatures, the ticket and distribution policy. It calculates SHA-256 over the final ZIP. Signed builds include a timestamp and may differ between runs.
@@ -131,5 +130,5 @@ Use two approved signed candidates with increasing build numbers, the same team,
 | Install the first build | Extract the app, move it to Applications and open it normally. macOS accepts the download. | Pending |
 | Grant Accessibility access | Review the request, enable Tuckbar and confirm a row button opens once. Quit and confirm hidden icons return. If no group was hidden, record the mode and check that the originals stayed visible. | Pending |
 | Upgrade in place | Replace the closed app with the second build at the same path. Reopen it and record whether macOS asks for access again. | Pending |
-| Check recovery | If prompted again, confirm the installed copy and follow the [permission troubleshooting steps](../README.md#troubleshooting). Confirm grouping resumes. If access persisted, record that outcome. | Pending |
+| Check recovery | If prompted again, renew Accessibility access for the installed copy and confirm grouping resumes. If access persisted, record that outcome. | Pending |
 | Check compatibility | Complete the [manual functional checks](../CONTRIBUTING.md#check-the-affected-behavior) on the upgraded build. Record any unsupported cases. | Pending |

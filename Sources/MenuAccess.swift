@@ -27,7 +27,8 @@ enum MenuAccess {
     static func reply(_ result: DirectPressResult, ticket: Progress, deadline: DispatchTime,
                       uniqueOriginal: Bool, now: DispatchTime = .now()) -> DirectPressResult? {
         guard !ticket.isCancelled else { return nil }
-        return result == .unsupported && (!uniqueOriginal || now >= deadline) ? .refused : result
+        let canReveal = result == .unsupported || result == .stale
+        return canReveal && (!uniqueOriginal || now >= deadline) ? .refused : result
     }
 
     static func attemptDirectPress(_ item: MenuItemRef, secondary: Bool, ticket: Progress, uniqueID: Bool,
@@ -56,8 +57,7 @@ enum MenuAccess {
                       current() else { finish(.stale); return }
                 clicks.async {
                     guard current() else { finish(.stale); return }
-                    let result = MenuItems.press(replacement, secondary: secondary, verifyIdentity: true,
-                                                 shouldProceed: current)
+                    let result = MenuItems.press(replacement, secondary: secondary, shouldProceed: current)
                     // The controller still holds the stale original, not the replacement.
                     finish(result, refreshed: true)
                 }

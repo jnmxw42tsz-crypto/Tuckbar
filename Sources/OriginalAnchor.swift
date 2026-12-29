@@ -12,6 +12,25 @@ enum OriginalReadiness: Equatable {
     case primaryClick, accessibility(String), manual, unavailable
 }
 
+/// A transient reading never authorizes a reveal or an action.
+enum OriginalIsolation: Equatable {
+    case eligible, notReady, unavailable
+
+    static func membership(slots: [pid_t: Int]?, pid: pid_t, id: String, hidden: Set<String>,
+                           currentOwner: Bool, bundle: (pid_t) -> String?) -> Self {
+        guard currentOwner, !hidden.contains(id) else { return .unavailable }
+        guard let slots else { return .notReady }
+        let count = slots[pid, default: 0]
+        guard count <= 1 else { return .unavailable }
+        for other in slots.keys where other != pid {
+            if let name = bundle(other), name == id || hidden.contains(name) { return .unavailable }
+        }
+        // A live owner can briefly lose its only slot during reconstruction.
+        // Keep the existing timer, but never resolve or press an absent icon.
+        return count == 1 ? .eligible : .notReady
+    }
+}
+
 /// A live host group is independent of the owner's AXExtrasMenuBar. The
 /// hosted button and its owner's menu extra can have different AX handles.
 struct OriginalHost {
@@ -26,7 +45,13 @@ enum OriginalAnchor {
     static func allowsMissingOwner(_ status: AXError, id: String, singleHosted: Bool,
                                    supplementary: Bool, allowMissingOwner: Bool) -> Bool {
         (status == .noValue || status == .attributeUnsupported) &&
-            singleHosted && !supplementary && MenuBarPins.canPin(id) &&
+            allowsFilteredSlot(id: id, singleHosted: singleHosted, supplementary: supplementary,
+                               allowMissingOwner: allowMissingOwner)
+    }
+
+    static func allowsFilteredSlot(id: String, singleHosted: Bool, supplementary: Bool,
+                                   allowMissingOwner: Bool) -> Bool {
+        singleHosted && !supplementary && MenuBarPins.canPin(id) &&
             (allowMissingOwner || BarPolicy.needsVisibleAnchor(id))
     }
 
@@ -34,17 +59,28 @@ enum OriginalAnchor {
         first.isEmpty || second.isEmpty || first == second
     }
 
+    static func hitPoint(in frame: CGRect) -> CGPoint? {
+        guard !frame.isInfinite, frame.origin.x.isFinite, frame.origin.y.isFinite,
+              frame.size.width > 0, frame.size.height > 0, frame.maxX.isFinite, frame.maxY.isFinite else { return nil }
+        let point = CGPoint(x: frame.midX, y: frame.midY)
+        guard Float(point.x).isFinite, Float(point.y).isFinite, frame.contains(point) else { return nil }
+        return point
+    }
+
+    /// A verified host without separate button geometry is enough for a
+    /// manual reveal. Contradictory geometry must settle before offering it.
+    static func confirmsSlot(_ frame: CGRect, button: CGRect?) -> Bool {
+        guard let point = hitPoint(in: frame) else { return false }
+        guard let button else { return true }
+        guard let center = hitPoint(in: button) else { return false }
+        return button.contains(point) && frame.contains(center)
+    }
+
     static func center(of frame: CGRect, inside button: CGRect, extra: CGRect,
                        usableFrames: [CGRect]) -> CGPoint? {
-        guard usableFrames.contains(frame) else { return nil }
-        let point = CGPoint(x: frame.midX, y: frame.midY)
-        guard Float(point.x).isFinite, Float(point.y).isFinite else { return nil }
-        for rect in [frame, button, extra] {
-            guard !rect.isInfinite, rect.origin.x.isFinite, rect.origin.y.isFinite,
-                  rect.size.width > 0, rect.size.height > 0, rect.maxX.isFinite, rect.maxY.isFinite,
-                  rect.contains(point), frame.contains(CGPoint(x: rect.midX, y: rect.midY)) else { return nil }
-        }
-        return point
+        guard usableFrames.contains(frame), confirmsSlot(frame, button: button),
+              confirmsSlot(frame, button: extra) else { return nil }
+        return hitPoint(in: frame)
     }
 
     /// Recreated, anonymous buttons are not interchangeable. The only mouse
@@ -103,9 +139,15 @@ enum OriginalTarget<Handle> {
     }
 }
 
-private struct OriginalControl {
+protocol OriginalExtra {
+    var identifier: String { get }
+    var hidden: Bool { get }
+}
+
+struct OriginalControl: OriginalExtra {
     let element: AXUIElement
     let identifier: String
+    let hidden: Bool
     let role: String
     let frame: CGRect?
 
@@ -114,19 +156,20 @@ private struct OriginalControl {
         return AXUIElementGetPid(element, &actual) == .success && actual == pid
     }
 
-    init?(_ button: AXUIElement, pid: pid_t, extra: Bool) {
+    init?(_ button: AXUIElement, pid: pid_t, extra: Bool, onFailure: (AXError) -> Void = { _ in }) {
         let keys = [kAXRoleAttribute, kAXSubroleAttribute, kAXIdentifierAttribute, kAXHiddenAttribute,
                     kAXEnabledAttribute, "AXFrame", kAXPositionAttribute, kAXSizeAttribute]
         guard Self.owned(button, by: pid),
-              let values = MenuItems.read(button, keys, timeout: 0.09),
+              let values = MenuItems.read(button, keys, timeout: 0.09, onFailure: onFailure),
               let role = values[0] as? String,
               role == kAXMenuBarItemRole || (!extra && role == kAXButtonRole),
               !extra || values[1] as? String == "AXMenuExtra",
               ClassicMenu.optionalField(values[2], as: String.self),
-              ClassicMenu.optionalField(values[3], as: Bool.self), values[3] as? Bool != true,
+              ClassicMenu.optionalField(values[3], as: Bool.self), extra || values[3] as? Bool != true,
               ClassicMenu.optionalField(values[4], as: Bool.self), values[4] as? Bool != false else { return nil }
         self.element = button
         self.role = role
+        hidden = values[3] as? Bool == true
         identifier = (values[2] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         frame = ClassicMenu.bounds(frame: values[5], position: values[6], size: values[7])
     }
@@ -139,51 +182,108 @@ private struct OriginalControl {
     }
 }
 
-private enum OriginalOwner {
-    case missing(AXError), invalid, single(OriginalControl)
+enum OriginalOwner<Extra: OriginalExtra> {
+    case missing(AXError), invalid, notReady, empty, single(Extra)
 
+    var visibleExtra: Extra? {
+        guard case .single(let extra) = self, !extra.hidden else { return nil }
+        return extra
+    }
+
+    /// Only an explicit answer from the root's AXExtrasMenuBar query can
+    /// establish its absence. A failed child read never means an empty bar.
+    static func failure(_ error: AXError, atRoot: Bool = false) -> Self {
+        if error == .cannotComplete { return .notReady }
+        if atRoot && (error == .noValue || error == .attributeUnsupported) { return .missing(error) }
+        return .invalid
+    }
+
+    /// Require two explicit child lists around the control read. A missing
+    /// list, a changed handle or a partial (unreadable) control is ambiguous.
+    static func inspect<Handle: Equatable>(_ children: [Handle], control: (Handle) -> Extra?,
+                                           confirm: () -> [Handle]?) -> Self {
+        guard children.count <= 1 else { return .invalid }
+        let extra = children.first.flatMap(control)
+        guard children.isEmpty || extra != nil, let latest = confirm(), latest == children else { return .invalid }
+        return extra.map(Self.single) ?? .empty
+    }
+
+    func isolation(id: String, identifier: String, singleHosted: Bool,
+                   supplementary: Bool, allowMissingOwner: Bool) -> OriginalIsolation {
+        guard MenuBarPins.canPin(id) else { return .unavailable }
+        switch self {
+        case .missing(let status):
+            return OriginalAnchor.allowsMissingOwner(status, id: id, singleHosted: singleHosted,
+                                                     supplementary: supplementary,
+                                                     allowMissingOwner: allowMissingOwner) ? .eligible : .unavailable
+        case .invalid: return .unavailable
+        case .notReady: return .notReady
+        case .single(let extra):
+            guard OriginalAnchor.compatible(identifier, extra.identifier) else { return .unavailable }
+            if !extra.hidden { return .eligible }
+        case .empty: break
+        }
+        // Filtering can leave either a hidden extra or an empty extras bar.
+        // A prior live single slot allows reveal only. Activation needs a
+        // new visible control and new geometry after the filter changes.
+        return OriginalAnchor.allowsFilteredSlot(id: id, singleHosted: singleHosted,
+                                                supplementary: supplementary,
+                                                allowMissingOwner: allowMissingOwner) ? .eligible : .unavailable
+    }
+}
+
+private extension OriginalOwner where Extra == OriginalControl {
     static func read(pid: pid_t) -> Self {
         let root = AXUIElementCreateApplication(pid)
         guard AXUIElementSetMessagingTimeout(root, 0.09) == .success else { return .invalid }
         var value: CFTypeRef?
         let status = AXUIElementCopyAttributeValue(root, kAXExtrasMenuBarAttribute as CFString, &value)
-        if status == .noValue || status == .attributeUnsupported { return .missing(status) }
-        guard status == .success, let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return .invalid }
+        guard status == .success else { return failure(status, atRoot: true) }
+        guard let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return .invalid }
         let bar = value as! AXUIElement
+        var readFailure = Self.invalid
+        func failed(_ error: AXError) {
+            readFailure = failure(error)
+        }
         guard OriginalControl.owned(bar, by: pid), !CFEqual(root, bar),
-              let fields = MenuItems.read(bar, [kAXRoleAttribute, kAXChildrenAttribute], timeout: 0.09),
+              let fields = MenuItems.read(bar, [kAXRoleAttribute, kAXChildrenAttribute], timeout: 0.09,
+                                          onFailure: failed),
               fields[0] as? String == kAXMenuBarRole,
-              let children = fields[1] as? [AXUIElement], children.count == 1,
-              let child = children.first, let control = OriginalControl(child, pid: pid, extra: true),
-              let latest = MenuItems.read(bar, [kAXChildrenAttribute], timeout: 0.09)?.first as? [AXUIElement],
-              latest.count == 1, CFEqual(child, latest[0]) else { return .invalid }
-        return .single(control)
+              let children = fields[1] as? [AXUIElement] else { return readFailure }
+        let result = inspect(children, control: {
+            OriginalControl($0, pid: pid, extra: true, onFailure: failed)
+        }, confirm: {
+            MenuItems.read(bar, [kAXChildrenAttribute], timeout: 0.09, onFailure: failed)?.first as? [AXUIElement]
+        })
+        if case .invalid = result { return readFailure }
+        return result
     }
 }
 
 extension MenuItems {
-    private static func currentOriginal(_ item: MenuItemRef) -> Bool {
+    static func currentOriginalOwner(_ item: MenuItemRef) -> Bool {
         guard item.classic == nil, item.pid > 0, item.pid != getpid(), MenuBarPins.canPin(item.bundleID),
               AXIsProcessTrusted(), let owner = item.originalOwner, !owner.isTerminated,
-              owner.processIdentifier == item.pid, owner.bundleIdentifier == item.bundleID,
-              OriginalControl.owned(item.button, by: item.pid) else { return false }
+              owner.processIdentifier == item.pid, owner.bundleIdentifier == item.bundleID else { return false }
         let running = NSRunningApplication.runningApplications(withBundleIdentifier: item.bundleID)
             .filter { !$0.isTerminated }
         return running.count == 1 && owner.isEqual(running[0])
     }
 
+    private static func currentOriginal(_ item: MenuItemRef) -> Bool {
+        currentOriginalOwner(item) && OriginalControl.owned(item.button, by: item.pid)
+    }
+
     static func canIsolate(_ item: MenuItemRef, allowMissingOwner: Bool = false) -> Bool {
-        guard currentOriginal(item) else { return false }
+        isolation(item, allowMissingOwner: allowMissingOwner) == .eligible
+    }
+
+    static func isolation(_ item: MenuItemRef, allowMissingOwner: Bool = false) -> OriginalIsolation {
+        guard currentOriginal(item) else { return .unavailable }
         let result = OriginalOwner.read(pid: item.pid)
-        guard currentOriginal(item) else { return false }
-        switch result {
-        case .missing(let status):
-            return OriginalAnchor.allowsMissingOwner(status, id: item.bundleID, singleHosted: item.singleHosted,
-                                                    supplementary: item.isSupplementary,
-                                                    allowMissingOwner: allowMissingOwner)
-        case .invalid: return false
-        case .single(let extra): return OriginalAnchor.compatible(item.identifier, extra.identifier)
-        }
+        guard currentOriginal(item) else { return .unavailable }
+        return result.isolation(id: item.bundleID, identifier: item.identifier, singleHosted: item.singleHosted,
+                                supplementary: item.isSupplementary, allowMissingOwner: allowMissingOwner)
     }
 
     static func originalReadiness(_ item: MenuItemRef, secondary: Bool, keepingHidden hidden: Set<String>,
@@ -224,7 +324,7 @@ extension MenuItems {
         // A placeholder can already expose a valid owner hit while its
         // hosted button, owner bar or final geometry is still missing.
         guard let host = originalHost(for: item, keepingHidden: hidden), shouldProceed(),
-              usableFrames.contains(host.frame), case .single(let extra) = OriginalOwner.read(pid: item.pid),
+              usableFrames.contains(host.frame), let extra = OriginalOwner.read(pid: item.pid).visibleExtra,
               let button = OriginalControl(host.button, pid: item.pid, extra: false) else { return .notReady }
         guard OriginalAnchor.compatible(item.identifier, extra.identifier),
               OriginalAnchor.compatible(button.identifier, extra.identifier),
