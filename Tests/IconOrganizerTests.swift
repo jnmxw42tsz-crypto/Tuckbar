@@ -61,10 +61,10 @@ private extension IconOrganizer {
             let item = self.tableView(table, pasteboardWriterForRow: index) as? NSPasteboardItem
             return item?.string(forType: Self.pasteboardType)
         }
-        func key(_ code: UInt16) -> NSEvent {
+        func key(_ code: UInt16, repeated: Bool = false) -> NSEvent {
             NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
                              windowNumber: 0, context: nil, characters: "", charactersIgnoringModifiers: "",
-                             isARepeat: false, keyCode: code)!
+                             isARepeat: repeated, keyCode: code)!
         }
         func arrow(_ table: NSTableView, _ index: Int) -> NSButton {
             let cell = self.tableView(table, viewFor: table.tableColumns[0], row: index)!
@@ -168,8 +168,9 @@ private extension IconOrganizer {
         window.makeFirstResponder(left)
         left.selectRowIndexes([0], byExtendingSelection: false)
         left.keyDown(with: key(124))
+        left.keyDown(with: key(124, repeated: true))
         check(moves().count == before + 1 && moves().last == app.id + " right",
-              "Right Arrow sends a selected menu app to Tuckbar")
+              "holding Right Arrow sends only one request while the move is pending")
         let moved = Entry(id: app.id, name: app.name, icon: app.icon, inDrawer: true, note: nil, movable: true)
         let updating = Entry(id: app.id, name: app.name, icon: app.icon, inDrawer: false,
                              note: L("Updating the second row…", "正在更新第二排…"), movable: false)
@@ -180,8 +181,9 @@ private extension IconOrganizer {
         check(drawer.selectedEntry?.id == app.id && bar.selectedEntry == nil && window.firstResponder === right,
               "the moved app stays selected after the asynchronous update commits")
         right.keyDown(with: key(123))
+        right.keyDown(with: key(123, repeated: true))
         check(moves().count == before + 2 && moves().last == app.id + " left",
-              "Left Arrow sends the selected app back")
+              "holding Left Arrow sends only one request to move the app back")
         update(items)
         left.selectRowIndexes([0], byExtendingSelection: false)
         right.selectRowIndexes([0], byExtendingSelection: false)
@@ -229,11 +231,40 @@ private extension IconOrganizer {
         layout()
         check(bar.selectedEntry?.id == "test.39" && left.visibleRect.intersects(left.rect(ofRow: 39)),
               "clearing a filter keeps the selected result in view")
+        // A refresh can insert a batch of newly discovered apps above a
+        // selected one. The keyboard target should stay visible as it moves.
+        let extra = (0..<12).map { i in
+            Entry(id: "added.\(i)", name: "Added \(i)", icon: app.icon, inDrawer: false, note: nil, movable: true)
+        }
+        update(extra + many)
+        layout()
+        check(bar.selectedEntry?.id == "test.39" && left.visibleRect.intersects(left.rect(ofRow: 51)),
+              "a refresh keeps a visible keyboard selection in view after rows are inserted")
+        left.scrollRowToVisible(0)
+        layout()
+        update(many)
+        layout()
+        check(bar.selectedEntry?.id == "test.39" && left.visibleRect.intersects(left.rect(ofRow: 0)),
+              "a refresh respects manual scrolling away from the selection")
         refreshItems()
         check(refreshes() == 1, "refresh invokes the controller")
         let closing = token(left, 0)!
+        let oldCell = self.tableView(left, viewFor: left.tableColumns[0], row: 0)!
+        let oldButton = oldCell.subviews.compactMap { $0 as? NSButton }.first!
+        let beforeClose = moves().count
         close()
         check(!isVisible && !accept(right, source: left, token: closing), "closing cancels live drags")
+        withExtendedLifetime(oldCell) {
+            oldButton.performClick(nil)
+            update(many)
+            oldButton.performClick(nil)
+        }
+        check(moves().count == beforeClose,
+              "a retained move button cannot change placement after close or on the next snapshot")
+        let freshCell = self.tableView(left, viewFor: left.tableColumns[0], row: 0)!
+        freshCell.subviews.compactMap { $0 as? NSButton }.first!.performClick(nil)
+        check(moves().count == beforeClose + 1 && moves().last == "test.0 right",
+              "the current move button for the same app remains usable")
     }
 
     func checkDoubleClick(_ app: Entry, moved: Entry, locked: Entry, chat: Entry, moves: () -> [String]) {

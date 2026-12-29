@@ -293,8 +293,10 @@ private extension Drawer {
             DrawerEntry(item: MenuItemRef(bundleID: i == 4 ? BadgeState.weChat : "example.\(i)"),
                         icon: mark, isApplicationIcon: i == 4, title: "Mark \(i)", ordinal: nil)
         }
-        panel.contentView = makeContent(entries, widthLimit: 500, open: { _, _ in preconditionFailure() },
-                                        options: { _ in preconditionFailure() })
+        let content = makeContent(entries, widthLimit: 500, open: { _, _ in preconditionFailure() },
+                                  options: { _ in preconditionFailure() })
+        let fullWidth = content.frame.width
+        panel.contentView = content
         let views = buttons.map { $0.subviews.compactMap { $0 as? NSImageView }.first! }
         let symbol = CGRect(x: 7, y: 8, width: 22, height: 20)
         let tile = CGRect(x: 5, y: 5, width: 26, height: 26)
@@ -346,6 +348,21 @@ private extension Drawer {
         updateBadges([:])
         precondition(views[4].frame == tile && !isVisible && globalMonitor == nil && localMonitor == nil)
         close()
+        for limit in [fullWidth, fullWidth - 1] {
+            let row = makeContent(entries, widthLimit: limit, open: { _, _ in preconditionFailure() },
+                                  options: { _ in preconditionFailure() })
+            precondition(row.frame.width <= limit)
+            panel.contentView = row
+            panel.contentView?.layoutSubtreeIfNeeded()
+            let last = buttons[entries.count - 1]
+            let scroll = last.enclosingScrollView as! IconScrollView
+            precondition(scroll.documentVisibleRect.contains(last.frame) == (limit == fullWidth),
+                         "An exact fit must not push the last icon into overflow")
+            precondition((scroll.indicator == nil) == (limit == fullWidth))
+            highlight(entries.count - 1)
+            precondition(scroll.documentVisibleRect.contains(last.frame), "End still reaches the final icon")
+            close()
+        }
         print("Drawer icon geometry passed at 1× and 2×.")
     }
 

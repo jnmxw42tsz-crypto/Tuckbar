@@ -21,6 +21,7 @@ final class IconOrganizer: NSObject, NSTableViewDataSource, NSTableViewDelegate,
     private let drawer = Column(drawer: true)
     private var entries: [Entry] = []
     private var movableIDs = Set<String>()
+    private var windowVersion = 0
     private var firstClick: Entry?
     private static let pasteboardType = NSPasteboard.PasteboardType("local.tuckbar.MenuDrawer.organizer")
     private struct Drag {
@@ -124,6 +125,8 @@ final class IconOrganizer: NSObject, NSTableViewDataSource, NSTableViewDelegate,
     }
 
     func windowWillClose(_ notification: Notification) {
+        windowVersion &+= 1
+        movableIDs.removeAll()
         cancelGesture()
         bar.table.deselectAll(nil)
         drawer.table.deselectAll(nil)
@@ -190,6 +193,10 @@ final class IconOrganizer: NSObject, NSTableViewDataSource, NSTableViewDelegate,
         // later commit follows it only if the user hasn't selected another.
         let selected = bar.selectedEntry ?? drawer.selectedEntry
         for column in [bar, drawer] {
+            // Follow a visible target through inserts and removals, but don't
+            // undo a deliberate scroll away from the selection on every scan.
+            let oldRow = column.table.selectedRow
+            let wasVisible = oldRow >= 0 && column.table.visibleRect.intersects(column.table.rect(ofRow: oldRow))
             let total = entries.filter { $0.inDrawer == column.drawer }.count
             let shown = matches.filter { $0.inDrawer == column.drawer }
             column.rows = shown
@@ -201,7 +208,7 @@ final class IconOrganizer: NSObject, NSTableViewDataSource, NSTableViewDelegate,
             column.table.reloadData()
             if let selected, let index = shown.firstIndex(where: { $0.id == selected.id }) {
                 column.table.selectRowIndexes([index], byExtendingSelection: false)
-                if revealSelection || selected.inDrawer != column.drawer {
+                if revealSelection || selected.inDrawer != column.drawer || (wasVisible && oldRow != index) {
                     column.table.scrollRowToVisible(index)
                 }
                 if selected.inDrawer != column.drawer {
@@ -256,8 +263,11 @@ final class IconOrganizer: NSObject, NSTableViewDataSource, NSTableViewDelegate,
         let reuse = NSUserInterfaceItemIdentifier("OrganizerCell")
         let cell = tableView.makeView(withIdentifier: reuse, owner: self) as? Cell ?? Cell()
         cell.identifier = reuse
-        cell.show(entry, movable: movableIDs.contains(entry.id)) { [weak self] in
-            self?.requestMove(entry.id, toDrawer: !entry.inDrawer)
+        // AppKit may retain a control after its window has closed. Reopening
+        // with the same app listed must not revive that old action.
+        cell.show(entry, movable: movableIDs.contains(entry.id)) { [weak self, windowVersion] in
+            guard let self, self.windowVersion == windowVersion else { return }
+            self.requestMove(entry.id, toDrawer: !entry.inDrawer)
         }
         return cell
     }
@@ -366,7 +376,9 @@ private final class OrganizerTable: NSTableView {
 
     override func keyDown(with event: NSEvent) {
         let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
-        if modifiers.isEmpty && event.keyCode == (drawer ? 123 : 124) && onMove?() == true { return }
+        if modifiers.isEmpty && event.keyCode == (drawer ? 123 : 124) {
+            if event.isARepeat || onMove?() == true { return }
+        }
         super.keyDown(with: event)
     }
 

@@ -64,8 +64,8 @@ enum ArtworkMark: Equatable {
         }
     }
 
-    static func embedded(in labels: [String], owner: String) -> Self? {
-        guard BadgeTotal.eligible(owner) else { return nil }
+    static func embedded(in labels: [String], owner: String) -> (mark: Self?, conflict: Bool) {
+        guard BadgeTotal.eligible(owner) else { return (nil, false) }
         let counts = Set(labels.compactMap { raw -> String? in
             guard raw.utf16.count <= 40 else { return nil }
             let text = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -75,13 +75,16 @@ enum ArtworkMark: Equatable {
                 return nil
             }
             let value = String(text.dropFirst(prefix.count))
+            // Zero can contradict another field but is never a positive count.
+            if value == "0" { return value }
             let digits = value.hasSuffix("+") ? value.dropLast() : value[...]
             guard (1...2).contains(digits.utf8.count), let n = Int(digits), n > 0,
                   String(n) == digits else { return nil }
             return value
         })
-        guard counts.count == 1, let value = counts.first else { return nil }
-        return .embeddedCount(value)
+        guard counts.count <= 1 else { return (nil, true) }
+        guard let value = counts.first, value != "0" else { return (nil, false) }
+        return (.embeddedCount(value), false)
     }
 }
 
@@ -121,7 +124,14 @@ struct StatusBitmap {
         var minX = w, maxX = -1, minY = h, maxY = -1, ink = 0, spot = 0, otherColor = 0
         let chat = owner == "com.openai.codex" || owner == "com.openai.chat"
         let weChat = owner == "com.tencent.xinWeChat"
-        func isSpot(_ r: Int, _ g: Int, _ b: Int) -> Bool {
+        func isSpot(at offset: Int) -> Bool {
+            let alpha = Int(data[offset + 3])
+            guard alpha >= 96 else { return false }
+            // The bitmap stores premultiplied RGB. Compare the original
+            // color so antialiased edges agree with the center of the dot.
+            let r = (Int(data[offset]) * 255 + alpha / 2) / alpha
+            let g = (Int(data[offset + 1]) * 255 + alpha / 2) / alpha
+            let b = (Int(data[offset + 2]) * 255 + alpha / 2) / alpha
             // ChatGPT can use a cyan-blue disk beside the glyph. Require
             // the near-equal green and blue channels for that variant.
             let cyanBlue = abs(b - g) <= 12 && min(b, g) - r >= 86
@@ -141,8 +151,8 @@ struct StatusBitmap {
             if a < 96 { continue }
             visible = true
             guard chat || weChat else { continue }
-            if max(r, g, b) - min(r, g, b) < 24 { ink += 1; continue }
-            if isSpot(r, g, b) {
+            if (max(r, g, b) - min(r, g, b)) * 255 < 24 * a { ink += 1; continue }
+            if isSpot(at: offset) {
                 let x = (offset / 4) % w, y = (offset / 4) / w
                 minX = min(minX, x); minY = min(minY, y)
                 maxX = max(maxX, x); maxY = max(maxY, y)
@@ -175,11 +185,12 @@ struct StatusBitmap {
             // the same bounds and area as a disk. Require one continuous,
             // centered run on every line, with a filled middle.
             let mid = (minX + maxX) / 2
+            var before = 0, previous = 0
             for y in minY...maxY {
                 var left = maxX + 1, right = minX - 1, count = 0
                 for x in minX...maxX {
                     let i = (y * w + x) * 4
-                    if data[i + 3] >= 96 && isSpot(Int(data[i]), Int(data[i + 1]), Int(data[i + 2])) {
+                    if isSpot(at: i) {
                         left = min(x, left)
                         right = x
                         count += 1
@@ -188,6 +199,13 @@ struct StatusBitmap {
                 guard left <= mid, mid <= right, count == right - left + 1,
                       abs((left - minX) - (maxX - right)) <= 1 else { return false }
                 if abs(y * 2 - minY - maxY) <= dy / 2 && count * 4 < dx * 3 { return false }
+                // A disk tapers at each end. Its middle row in any three
+                // must be at least their outer rows' mean width, within a
+                // pixel of rounding. This excludes the arms of a plus sign.
+                if dy >= 6, y == minY || y == maxY, count == dx { return false }
+                if y >= minY + 2, before + count > 2 * previous + 2 { return false }
+                before = previous
+                previous = count
             }
             return true
         }
@@ -256,7 +274,11 @@ struct ArtworkFrame {
         bitmap = decoded
         // A filled disk contains no digits. A newer positive count must
         // replace it even if the image label has not caught up yet.
-        mark = decoded.coloredDot ?? ArtworkMark.embedded(in: imageLabels, owner: owner) ?? label
+        let embedded = ArtworkMark.embedded(in: imageLabels, owner: owner)
+        // A disputed number must not slip through as unmarked artwork when
+        // the Dock count clears. A verified solid dot has no number to hide.
+        guard !embedded.conflict || decoded.coloredDot != nil else { return nil }
+        mark = decoded.coloredDot ?? embedded.mark ?? label
     }
 
     @MainActor func presentation() -> StatusArtwork {

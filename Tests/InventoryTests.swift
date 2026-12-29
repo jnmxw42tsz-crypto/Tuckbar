@@ -132,6 +132,13 @@ enum InventoryTests {
         let uninstalled = visible(none, owners, [relaunched])
         let missing = uninstalled.inventory.updating(pair, hidden: uninstalled.deferred)
         check(missing.items == pair && missing.confirm == [a.pid: 0], "A single missing sample remains tentative")
+        let extrasTimeout = none.recheckingExtras(pair, selected: owners) { _, _ in nil }
+        let kept = extrasTimeout.inventory.updating(pair, hidden: extrasTimeout.deferred, confirming: missing.confirm)
+        check(kept.items == pair && kept.confirm.isEmpty && extrasTimeout.deferred == [a.bundleID],
+              "An unavailable extras bar cannot complete an earlier empty reading")
+        let partialHost = aOnly.recheckingExtras(pair, selected: owners) { _, _ in nil }
+        check(partialHost.inventory.updating(pair, hidden: partialHost.deferred, confirming: [a.pid: 1]).items == pair,
+              "A partial host and an inconclusive extras read cannot erase a sibling")
         let retired = visible(none, owners, [])
         check(retired.inventory.updating(pair, hidden: retired.deferred, confirming: missing.confirm).items.isEmpty,
               "Two complete empty reads can still retire an owner's buttons")

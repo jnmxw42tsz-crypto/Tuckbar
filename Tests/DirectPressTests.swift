@@ -31,6 +31,12 @@ enum DirectPressTests {
         check(original.replacement(in: [fresh, sibling]) == fresh, "Unique verified replacement")
         check(original.replacement(in: [original]) == nil, "Never repeat the original handle")
         check(original.replacement(in: [original, fresh]) == nil, "Old and new handles coexist")
+        for changed in ["other", ""] {
+            let reused = Button(original.handle, id: changed)
+            check(original.replacement(in: [fresh, reused]) == nil &&
+                  original.replacement(in: [reused, fresh]) == nil,
+                  "A changed original handle must not redirect a stale press to its sibling")
+        }
         check(original.replacement(in: [fresh, Button(4)]) == nil, "Ambiguous identifier")
         check(original.replacement(in: [Button(2, pid: 8)]) == nil, "Owner restarted")
         check(original.replacement(in: [Button(2, owner: "different.app")]) == nil, "PID recycled")

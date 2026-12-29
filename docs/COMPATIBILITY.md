@@ -10,9 +10,21 @@ Tuckbar targets macOS 12 Monterey and later. The universal app includes native c
 | --- | --- | --- |
 | macOS 12 through 15 | `classic` | Divider behavior has automated coverage. Desktop checks remain open. |
 | macOS Tahoe 26 | `classic` | Placement and duplicate icons still need desktop checks on 26.3.1 and 26.7. |
-| macOS 27 with the [menu bar interface](../Sources/MenuVisibility.m) | `hosted` | Builds 14–17 selected this mode on Apple silicon running macOS 27.2.1. |
-| macOS 28 or later | `mirror` | Simulated coverage only. Builds 14–17 skip the private interface and native switch recovery. The second row leaves original icons visible. |
+| macOS 27 with the [menu bar interface](../Sources/MenuVisibility.m) | `hosted` | Builds 14–18 selected this mode on Apple silicon running macOS 27.2.1. |
+| macOS 28 or later | `mirror` | Simulated coverage only. Builds 14–18 skip the private interface and native switch recovery. The second row leaves original icons visible. |
 | macOS 27 without that interface | `mirror` | The second row should leave original icons visible. Desktop verification remains open. |
+
+## Tuckbar 1.4.4 build 18
+
+**Organizer.** While the window is open, Tuckbar checks for a new iStat helper and waits for a real menu button before adding its locked row. A slow launch gets two retries. With **Show All Items** active, refreshing the list leaves hiding paused. A closed app leaves immediately. A missing button needs two complete readings. Repeated refresh requests share a trailing scan.
+
+**Clicks and notifications.** If a second button inherits the original button’s identifier while both still exist, Tuckbar declines the ambiguous click. The organizer keeps the selected app in view during reordering and ignores repeated move keys and actions from a closed window. The second row uses all available space before scrolling.
+
+**Test scope.** [Controller tests](../Tests/OrganizerControllerTests.swift) simulate macOS 26, 27 and 28. [Artwork tests](../Tests/StatusArtworkTests.swift) use generated PNG and TIFF samples to distinguish colored crosses from dots, clear soft-edged blue dots, and reject conflicting numbers. They do not establish how a specific installed version of ChatGPT or WeChat reports live notifications.
+
+**Desktop check on macOS 27.2.1, Apple silicon.** After an upgrade from build 17, the new copy needed its Accessibility grant renewed. The grant survived a restart. The organizer showed one locked iStat row at each of 40 individual refresh checks and after each of two five-key bursts. Ten checks preserved the active search and selection. Opening the second row from the overview worked before and after restart. Neither the locked meter nor the hidden custom Control Center group appeared there. The native options menu entered its tracking loop, but the automation could not verify individual menu commands. Direct tray clicks and third-party menu actions remain untested in this build.
+
+Both ZIPs passed local signature, deployment target and native startup checks. The universal app includes an Intel slice. Desktop checks on Intel hardware, Tahoe and macOS 28 remain open.
 
 ## Tuckbar 1.4.4 build 17
 

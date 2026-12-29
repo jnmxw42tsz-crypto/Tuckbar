@@ -94,9 +94,13 @@ final class AppController: NSObject, NSApplicationDelegate {
     private var scanRetries = 0
     private var nativeHintText: String?
     private var organizer: IconOrganizer?
+    private var pausedRead = 0
+    private var pausedReading = false
+    private var pausedCursor = 0
     // Only verified read-only meters belong here. They must never enter
     // the app catalog used for hiding, badges, or drawer actions.
     private var organizerMeters: [pid_t: MenuItemRef] = [:]
+    private var meterOwners: [pid_t: NSRunningApplication] = [:]
     private var meterRead = 0
     private var meterRetry: DispatchWorkItem?
     private var nativeTemporaryID: String?
@@ -264,6 +268,11 @@ final class AppController: NSObject, NSApplicationDelegate {
         openAfterDiscovery = false
         transition(to: .permission)
         organizer?.close()
+        meterOwners.removeAll()
+        organizerMeters.removeAll()
+        meterRetry?.cancel()
+        meterRetry = nil
+        meterRead += 1
         stopTracking()
         barChanges.stop()
         drawer.close()
@@ -943,16 +952,9 @@ final class AppController: NSObject, NSApplicationDelegate {
     private func refreshOrganizer() {
         guard !nativeRecoveryBlocked, organizer?.isVisible == true, AXIsProcessTrusted() else { return }
         refreshOrganizerMeters()
-        if phase == .paused, mode == .hosted {
-            // Reading a paused bar must not resume filtering or change pins.
-            let token = revision
-            MenuAccess.read({ MenuAccess.snapshot() }) { [weak self] snapshot in
-                guard let self, self.phase == .paused, self.revision == token,
-                      self.organizer?.isVisible == true, snapshot.inventory.live else { return }
-                self.catalog = self.currentInventory(snapshot.inventory).updating(self.activeCatalog, hidden: []).items
-                self.extras = snapshot.system
-                self.updateOrganizer()
-            }
+        if phase == .paused {
+            pausedRead += 1
+            refreshPausedOrganizer(request: pausedRead, token: revision)
         } else if let classic {
             if phase == .ready { classic.refresh() }
         } else if phase == .ready {
@@ -961,19 +963,72 @@ final class AppController: NSObject, NSApplicationDelegate {
         updateOrganizer()
     }
 
-    private func refreshOrganizerMeters() {
+    // Show All Items stops the normal scanner. Refresh the list without
+    // installing a filter, moving a divider or touching a saved selection.
+    private func refreshPausedOrganizer(request: Int, token: Int, confirming: [pid_t: Int] = [:]) {
+        guard !pausedReading, request == pausedRead, revision == token, phase == .paused,
+              !nativeRecoveryBlocked, organizer?.isVisible == true, AXIsProcessTrusted() else { return }
+        pausedReading = true
+        let accept: @MainActor (BarInventory<MenuItemRef>, [MenuItemRef], Set<String>) -> Void = {
+            [weak self] inventory, system, deferred in
+            guard let self else { return }
+            self.pausedReading = false
+            // A whole burst of refreshes needs only the latest reread.
+            if self.pausedRead != request {
+                self.refreshPausedOrganizer(request: self.pausedRead, token: self.revision)
+                return
+            }
+            guard self.revision == token, self.phase == .paused, inventory.live || self.classic != nil,
+                  !self.nativeRecoveryBlocked, self.organizer?.isVisible == true, AXIsProcessTrusted() else { return }
+            let update = inventory.updating(self.activeCatalog, hidden: deferred, confirming: confirming)
+            self.catalog = update.items
+            self.extras = system
+            self.updateOrganizer()
+            // One complete miss might be a transient rebuild. Confirm once
+            // on this refresh, discarding work after a new request or resume.
+            guard confirming.isEmpty, !update.confirm.isEmpty else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+                self?.refreshPausedOrganizer(request: request, token: token, confirming: update.confirm)
+            }
+        }
+        if classic != nil {
+            let apps = NSWorkspace.shared.runningApplications.filter(ClassicBar.monitors)
+            let known = Set(activeCatalog.map(\.pid))
+            let ordered = ClassicLayout.rotated(apps, cursor: &pausedCursor) {
+                known.contains($0.processIdentifier) || pins.keepsVisible($0.bundleIdentifier ?? "")
+            }
+            MenuAccess.read({ MenuItems.classicSnapshot(applications: ordered) }) { [weak self] snapshot in
+                guard let self else { return }
+                let incomplete = snapshot.unanswered.union(snapshot.unresolved)
+                let deferred = Set(self.activeCatalog.filter { incomplete.contains($0.pid) }.map(\.bundleID))
+                let items = snapshot.items.filter { self.currentOwner(of: $0) && !BarPolicy.nativeMeter($0.bundleID) }
+                accept(BarInventory(items: items, slots: [:], live: !snapshot.interrupted), [], deferred)
+            }
+        } else {
+            readReleasedBar(confirming: confirming) { snapshot, deferred in
+                accept(snapshot.inventory, snapshot.system, deferred)
+            }
+        }
+    }
+
+    private func refreshOrganizerMeters(onlyIfChanged: Bool = false) {
+        var owners = [pid_t: NSRunningApplication]()
+        for app in NSWorkspace.shared.runningApplications where !app.isTerminated {
+            if let id = app.bundleIdentifier, BarPolicy.nativeMeter(id) {
+                owners[app.processIdentifier] = app
+            }
+        }
+        // Compare launches, not just PIDs. Ignore unrelated workspace churn.
+        let launched = Set(owners.compactMap { meterOwners[$0.key]?.isEqual($0.value) == true ? nil : $0.key })
+        if onlyIfChanged, owners.count == meterOwners.count, launched.isEmpty { return }
+        meterOwners = owners
         meterRetry?.cancel()
         meterRetry = nil
         meterRead += 1
-        var owners = [pid_t: String]()
-        for app in NSWorkspace.shared.runningApplications where !app.isTerminated {
-            if let id = app.bundleIdentifier, BarPolicy.nativeMeter(id) {
-                owners[app.processIdentifier] = id
-            }
-        }
         organizerMeters = organizerMeters.filter { currentOwner(of: $0.value) }
         guard !owners.isEmpty else { return }
-        readOrganizerMeters(owners, request: meterRead)
+        readOrganizerMeters(owners.compactMapValues(\.bundleIdentifier), request: meterRead,
+                            launched: onlyIfChanged ? launched : [])
     }
 
     private func canReadMeters(_ request: Int) -> Bool {
@@ -984,7 +1039,7 @@ final class AppController: NSObject, NSApplicationDelegate {
     /// Compare each process independently. A live meter can briefly rebuild
     /// its buttons. Require two complete empty reads before removing it.
     private func readOrganizerMeters(_ owners: [pid_t: String], request: Int,
-                                     confirming: Set<pid_t>? = nil) {
+                                     confirming: Set<pid_t>? = nil, launched: Set<pid_t> = []) {
         MenuAccess.read({ MenuItems.organizerMeters(for: owners) }) { [weak self] readings in
             guard let self, self.canReadMeters(request) else { return }
             var retry = [pid_t: String]()
@@ -1009,17 +1064,21 @@ final class AppController: NSObject, NSApplicationDelegate {
                 }
             }
             self.updateOrganizer()
-            // A single targeted retry also recovers a missed first read.
-            // A newer refresh or a closed window supersedes this request.
-            guard confirming == nil, !retry.isEmpty else { return }
+            // Only a newly launched helper can get one extra chance to
+            // publish its first button. Manual refresh stays at two reads.
+            if confirming != nil {
+                retry = owners.filter { launched.contains($0.key) && self.organizerMeters[$0.key] == nil }
+            }
+            guard !retry.isEmpty else { return }
             let work = DispatchWorkItem { [weak self, retry, empty] in
                 guard let self, self.meterRead == request else { return }
                 self.meterRetry = nil
                 guard self.canReadMeters(request) else { return }
-                self.readOrganizerMeters(retry, request: request, confirming: empty)
+                self.readOrganizerMeters(retry, request: request, confirming: empty,
+                                         launched: confirming == nil ? launched : [])
             }
             self.meterRetry = work
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: work)
+            DispatchQueue.main.asyncAfter(deadline: .now() + (confirming == nil ? 0.35 : 1.65), execute: work)
         }
     }
 
@@ -1500,11 +1559,16 @@ final class AppController: NSObject, NSApplicationDelegate {
         // exit or relaunch without changing the set of app PIDs.
         let meterCount = organizerMeters.count
         organizerMeters = organizerMeters.filter { currentOwner(of: $0.value) }
-        if organizerMeters.count != meterCount { updateOrganizer() }
+        if organizer?.isVisible == true, !nativeRecoveryBlocked, AXIsProcessTrusted() {
+            refreshOrganizerMeters(onlyIfChanged: true)
+        }
         let owners = currentOwners()
         // Scans pause while a row is visible. Remove stale targets now,
         // including relaunches that reused their former process IDs.
         let stale = catalog.filter { !currentOwner(of: $0) }
+        if organizerMeters.count != meterCount || (phase == .paused && !stale.isEmpty) {
+            updateOrganizer()
+        }
         let expired = Set(stale.map(\.pid))
         let newcomers = owners.subtracting(recentOwners).union(owners.intersection(expired))
         if let classic {
@@ -1706,8 +1770,12 @@ final class AppController: NSObject, NSApplicationDelegate {
 
         func apply(_ host: BarInventory<MenuItemRef>) -> (inventory: BarInventory<MenuItemRef>, deferred: Set<String>) {
             let needed = previous.filter { $0.isSupplementary || host.slots[$0.pid, default: 0] == 0 }
+            let supplementary = Set(needed.filter(\.isSupplementary).map(\.pid))
             return host.recheckingExtras(needed, selected: selected) { pid, id in
-                MenuItems.supplementaryItems(for: [pid: id], skipping: [], budget: 0.1)
+                // For a previously verified extras-only owner a timeout is
+                // inconclusive. Pure host buttons still follow host removal.
+                let reply = MenuItems.supplementaryReading(for: [pid: id], skipping: [], budget: 0.1)
+                return supplementary.contains(pid) ? reply : (reply ?? [])
             }
         }
     }

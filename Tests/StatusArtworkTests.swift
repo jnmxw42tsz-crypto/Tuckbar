@@ -185,11 +185,11 @@ enum StatusArtworkTests {
     }
 
     private enum Shape: CaseIterable {
-        case disk, smallDisk, square, stripe, isolatedPixel, outline, left, low, large, noGlyph, multicolor
+        case disk, smallDisk, softDisk, square, stripe, isolatedPixel, outline, left, low, large, noGlyph, multicolor
         // Both have a square 8 x 8 bounding box and 75% coverage, but no filled center.
         case divided, hollow
         // Single runs can also describe a slanted bar or a narrow waist.
-        case slanted, pinched
+        case slanted, pinched, cross, hourglass
     }
 
     private static func glyph(_ color: Pixel, _ shape: Shape, type: UTType) -> Data {
@@ -211,7 +211,13 @@ enum StatusArtworkTests {
                 case .hollow: filled = !(2...5).contains(u) || !(2...5).contains(v)
                 case .slanted: filled = (0..<6).contains(u - v / 3)
                 case .pinched: filled = !(3...4).contains(v) || (3...4).contains(u)
+                case .cross: filled = (2...5).contains(u) || (2...5).contains(v)
+                case .hourglass: filled = v == 0 || v == 7 || (1...6).contains(u)
                 default: filled = dx * dx + dy * dy <= side * side
+                }
+                if filled, shape == .softDisk, abs(dx) == 7 || abs(dy) == 7 {
+                    func fade(_ channel: UInt8) -> UInt8 { UInt8(Int(channel) * 100 / 255) }
+                    return (fade(color.0), fade(color.1), fade(color.2), 100)
                 }
                 if filled { return color }
             }
@@ -223,7 +229,7 @@ enum StatusArtworkTests {
         for type in [UTType.png, .tiff] {
             // A neutral symbol with a cyan-blue status disk at its right,
             // centered vertically. No app assets participate in this test.
-            for diameter in [5, 10] {
+            for diameter in 4...16 {
                 let sample = raster(type, width: 6 * diameter, height: 4 * diameter) { x, y in
                     let offset = diameter.isMultiple(of: 2) ? 1 : 0
                     let u = (x - 5 * diameter) * 2 + offset, v = (y - 2 * diameter) * 2 + offset
@@ -257,7 +263,8 @@ enum StatusArtworkTests {
                     for owner in owners {
                         let decoded = StatusBitmap(raw, owner: owner)
                         check(decoded != nil && decoded?.template == false, "Lost visible \(shape) glyph.")
-                        check(decoded?.coloredDot == (shape == .disk || shape == .smallDisk ? mark : nil),
+                        let disk = [.disk, .smallDisk, .softDisk].contains(shape)
+                        check(decoded?.coloredDot == (disk ? mark : nil),
                               "\(type.identifier) \(owner) \(shape) misclassified as \(String(describing: decoded?.coloredDot)).")
                     }
                 }
@@ -290,6 +297,11 @@ enum StatusArtworkTests {
             ] {
                 let bytes = glyph(color, .disk, type: type)
                 let original = ArtworkFrame(owner: owner, data: bytes)
+                let soft = glyph(color, .softDisk, type: type)
+                let active = ArtworkFrame(owner: owner, data: soft)
+                check(active?.mark == mark && ArtworkFrame(owner: owner, data: soft,
+                      buttonLabels: ["no dot"], previous: active) == nil,
+                      "A soft-edged \(mark) must disappear on a clear, including with cached pixels.")
                 let matching = ArtworkFrame(owner: owner, data: bytes, buttonLabels: [label],
                                             imageLabels: [label], previous: original)
                 check(original?.mark == mark && matching?.mark == mark &&
@@ -348,18 +360,22 @@ enum StatusArtworkTests {
               "A numeric field says nothing about an independent blue status.")
         check(ArtworkMark.dot(in: ["0", "red dot"], owner: weChat) == .redDot,
               "A red dot can coexist with zero countable messages.")
+        let plain = glyph(gray, .disk, type: .png)
+        func imageMark(_ labels: [String], owner: String) -> ArtworkMark? {
+            ArtworkFrame(owner: owner, data: plain, imageLabels: labels)?.mark
+        }
         for raw in ["3", "0", "badge 0", "badge 00", "badge 01", "badge 100", "badge 4++", "badge: -2",
                     "badge: 1.5", "badge ９", "badge: +4", "badge 7 tasks", "角标：•", "  ",
                     "badge 8" + String(repeating: " ", count: 41)] {
-            check(ArtworkMark.embedded(in: [raw], owner: weChat) == nil, "Accepted invalid embedded text \(raw).")
+            check(imageMark([raw], owner: weChat) == nil, "Accepted invalid embedded text \(raw).")
         }
         for (labels, count) in [(["badge 1"], "1"), (["Badge: 5", "角标 5"], "5"),
                                 (["  角标：99+  ", "red dot"], "99+"), (["Badge 4+"], "4+")] {
-            let mark = ArtworkMark.embedded(in: labels, owner: weChat)
+            let mark = imageMark(labels, owner: weChat)
             check(mark == .embeddedCount(count), "Explicit embedded badge lost in mixed labels.")
             check(!StatusArtwork(image: nil, mark: mark).needsDot, "An embedded count was mistaken for a separate dot.")
             for owner in [chat, codex, other, meter] {
-                check(ArtworkMark.embedded(in: labels, owner: owner) == nil, "Ineligible embedded count.")
+                check(imageMark(labels, owner: owner) == nil, "Ineligible embedded count.")
             }
         }
         let mixed = ["red dot", "badge 7"]
@@ -369,7 +385,6 @@ enum StatusArtworkTests {
               "Expected a visible dot and an explicit text signal in the mixed frame.")
         check(frame?.mark == .redDot && frame?.presentation().needsDot == false,
               "A solid dot cannot stand in for a number even if a label still says badge 7.")
-        let plain = glyph(gray, .disk, type: .png)
         let stamped = ArtworkFrame(owner: weChat, data: plain, imageLabels: ["badge 2"])
         check(stamped?.mark == .embeddedCount("2"), "Trust explicit image badge labels.")
         let relabeled = ArtworkFrame(owner: weChat, data: plain, buttonLabels: ["badge 2"], previous: stamped)
@@ -383,9 +398,17 @@ enum StatusArtworkTests {
               "ChatGPT can never acquire a synthesized red dot from text or a number.")
         check(ArtworkFrame(owner: weChat, data: Data(), imageLabels: ["红点"]) == nil,
               "A malformed image response must fall back without a stale mark.")
-        for pair in [["badge 3", "badge 4"], ["badge 3", "badge 3+"]] {
-            check(ArtworkMark.embedded(in: pair, owner: weChat) == nil, "Conflicting counts must remain unresolved.")
+        for pair in [["badge 3", "badge 4"], ["badge 3", "badge 3+"],
+                     ["badge 3", "角标：0"], ["Badge: 0", "badge 3"]] {
+            for previous in [nil, stamped] {
+                check(ArtworkFrame(owner: weChat, data: plain, imageLabels: pair, previous: previous) == nil,
+                      "Do not show disputed numeric artwork as a plain glyph or a confirmed count: \(pair).")
+            }
+            check(ArtworkFrame(owner: weChat, data: redPixels, imageLabels: pair)?.mark == .redDot,
+                  "Conflicting counts cannot override a verified solid disk.")
         }
+        check(ArtworkFrame(owner: weChat, data: plain, imageLabels: ["badge 0"])?.bitmap != nil,
+              "An explicit zero alone should preserve the plain glyph.")
         for label in ["blue dot", "🔴", "0", "5++", "-1", "4%", String(repeating: "9", count: 80)] {
             check(BadgeTotal.display([weChat: label, chat: "12", codex: "8"]) == nil, "Invalid unread total.")
         }

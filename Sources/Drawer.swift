@@ -458,10 +458,13 @@ final class Drawer {
         let pitch: CGFloat = 38
         let itemWidth = pitch * CGFloat(entries.count) - gap
         let height: CGFloat = 46
-        let maxVisible = max(1, Int((widthLimit - 58) / pitch))
+        // The last visible icon has no trailing gap. Use the same insets
+        // for capacity and panel sizing so an exact fit doesn't scroll.
+        let fixedWidth: CGFloat = 7 + 49
+        let maxVisible = max(1, Int((widthLimit - fixedWidth + gap) / pitch))
         let scrollable = entries.count > maxVisible
         let clipWidth = scrollable ? CGFloat(maxVisible) * pitch - gap : max(0, itemWidth)
-        let size = CGSize(width: 7 + clipWidth + 49, height: height)
+        let size = CGSize(width: fixedWidth + clipWidth, height: height)
         let canvas = NSView(frame: NSRect(origin: .zero, size: size))
         let scroll = IconScrollView(frame: CGRect(x: 7, y: 5, width: clipWidth, height: 36))
         scroll.drawsBackground = false

@@ -20,9 +20,9 @@ enum ClassicMenuTests {
         // child timed out. A foreign handle must never be queried.
         var reads = [Int]()
         func expect(_ replies: [[AnyObject]?]?, _ expected: MeterReading<Int>, _ reason: String,
-                    foreign: Int? = nil) {
+                    foreign: Int? = nil, handles: [Int]? = nil) {
             reads.removeAll()
-            let children = replies?.indices.map { NSNumber(value: $0) }
+            let children = replies.map { (handles ?? Array($0.indices)).map { NSNumber(value: $0) } }
             let result = MenuItems.meterButton(in: children, owned: { child -> Int? in
                 guard let index = child as? Int, index != foreign else { return nil }
                 return index
@@ -49,6 +49,10 @@ enum ClassicMenuTests {
         expect(Array(repeating: hidden, count: 63) + [visible], .found(63), "The last permitted child can be a meter")
 
         expect([nil, hidden], .inconclusive, "A hidden sibling cannot resolve a timeout")
+        expect([hidden], .inconclusive, "Repeated hidden handles cannot prove all meters are absent",
+               handles: [0, 0])
+        expect([hidden, visible], .found(1), "A verified meter after a duplicate still counts",
+               handles: [0, 0, 1])
         expect([visible], .inconclusive, "A child owned by another PID cannot confirm absence", foreign: 0)
         check(reads.isEmpty, "Never read another PID's fields")
         expect([[role, extra]], .inconclusive, "A truncated reply leaves visibility unknown")
@@ -69,6 +73,35 @@ enum ClassicMenuTests {
         expect([nil, visible, [role], hidden, visible, nil], .found(4),
                "A verified sibling resolves timeouts, foreign children and malformed replies", foreign: 1)
         check(reads == [0, 2, 3, 4], "Skip foreign handles and stop at the first verified sibling")
+    }
+
+    private static func checkSupplementaryButtons(_ check: (Bool, String) -> Void) {
+        let visible = NSNumber(value: false), hidden = NSNumber(value: true)
+        func read(_ handles: [Int]?, second: AnyObject? = nil, partial: Bool = false) -> [Int]? {
+            let children = handles?.map { NSNumber(value: $0) }
+            return MenuItems.supplementaryButtons(in: children, allowingPartial: partial,
+                                                  owned: { $0 as? Int }) { index in
+                guard let flag = index == 1 ? visible : second else { return nil }
+                return [kAXMenuBarItemRole as NSString, "AXMenuExtra" as NSString, "tray" as NSString, flag]
+            }?.map { $0.button }
+        }
+        check(read([]) == [] && read(nil) == nil, "Only a verified empty list can confirm removal")
+        check(read([1]) == [1], "A visible supplementary button survives the recheck")
+        check(read([1, 2]) == nil, "A timeout after one valid button invalidates the whole owner")
+        check(read([1, 1]) == nil, "Duplicate handles cannot establish a complete group")
+        check(read([2], second: hidden) == nil && read([1, 2], second: hidden) == nil,
+              "A hidden extra cannot prove a previous group has shrunk")
+        check(read([1, 2], second: hidden, partial: true) == [1], "Discovery can skip a deliberately hidden extra")
+        for partial in [false, true] {
+            check(read([1, 2], second: NSNull(), partial: partial) == [1, 2], "The hidden flag is optional")
+            for var error in [AXError.attributeUnsupported, .noValue, .cannotComplete, .invalidUIElement] {
+                let flag = AXValueCreate(.axError, &error)!
+                let optional = error == .attributeUnsupported || error == .noValue
+                check(read([1, 2], second: flag, partial: partial) == (optional ? [1, 2] : nil),
+                      "An interrupted AXHidden read must reject the owner's entire supplementary batch")
+            }
+            check(read([1, 2], second: "false" as NSString, partial: partial) == nil, "Malformed hidden flag")
+        }
     }
 
     static func main() {
@@ -176,6 +209,7 @@ enum ClassicMenuTests {
         check(!meters.complete && !meters.completeExceptForUnplacedItems && meters.unresolved == [61],
               "A timed-out native meter prevents grouping and confirmation")
         checkMeterButtons(check)
+        checkSupplementaryButtons(check)
 
         // Construct a local reference for the test process. No AX read is needed.
         let origin = ClassicMenuOrigin(application: .current, uniqueIdentifier: true)

@@ -152,8 +152,9 @@ struct BarInventory<Item: BarMember> {
     /// An allowed app can expose a complete extras bar with no host slots.
     /// Revalidate only owners previously discovered that way. Preserve a
     /// deferred group until its turn, without inventing visible host slots.
+    /// A nil reply is inconclusive. Only a complete [] can confirm removal.
     func recheckingExtras(_ previous: [Item], selected: [pid_t: String],
-                          read: (pid_t, String) -> [Item]) -> (inventory: Self, deferred: Set<String>) {
+                          read: (pid_t, String) -> [Item]?) -> (inventory: Self, deferred: Set<String>) {
         guard !previous.isEmpty else { return (self, []) }
         let hosted = Dictionary(grouping: items, by: \.pid)
         var deferred = Set<String>()
@@ -162,8 +163,11 @@ struct BarInventory<Item: BarMember> {
             let current = hosted[pid] ?? []
             guard let owner = group.first?.bundleID, current.count < group.count,
                   current.allSatisfy({ $0.bundleID == owner }) else { continue }
-            guard selected[pid] == owner else { deferred.insert(owner); continue }
-            extras += read(pid, owner).filter { $0.pid == pid && $0.bundleID == owner }
+            guard selected[pid] == owner, let reply = read(pid, owner) else {
+                deferred.insert(owner)
+                continue
+            }
+            extras += reply.filter { $0.pid == pid && $0.bundleID == owner }
         }
         let complete = Self.addingSiblings(to: items, from: extras, requested: selected)
         let verified = Self(items: complete, slots: slots, live: live)

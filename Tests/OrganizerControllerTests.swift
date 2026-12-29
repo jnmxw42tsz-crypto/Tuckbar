@@ -230,7 +230,8 @@ struct MenuItemRef {
     let pid: pid_t
     let identifier: String
     let detail = ""
-    let isSupplementary = false, isSystem = false
+    var isSupplementary = false
+    let isSystem = false
     var classic: Origin? = nil
     fileprivate let originalOwner: NSRunningApplication?
     func sameElement(as other: Self) -> Bool { pid == other.pid && identifier == other.identifier }
@@ -287,17 +288,38 @@ private enum MenuAccess {
 }
 
 private enum MenuItems {
+    struct PassiveScan {
+        let items: [MenuItemRef]
+        var interrupted = false
+        var unanswered = Set<pid_t>()
+        var unresolved = Set<pid_t>()
+    }
+    static var incomplete = Set<pid_t>()
+    static var sampleLimit: Int?
+    static var passes = 0
+    static func classicSnapshot(applications: [NSRunningApplication]) -> PassiveScan {
+        passes += 1
+        let scanned = Set(applications.prefix(sampleLimit ?? applications.count).map(\.processIdentifier))
+        return PassiveScan(items: MenuAccess.visible.filter { scanned.contains($0.pid) && $0.classic != nil },
+                           interrupted: scanned.count < applications.count,
+                           unanswered: incomplete)
+    }
+    static var meterReads = 0
     static var meters = [MenuItemRef]()
     static var missingMeter: MeterReading<MenuItemRef> = .absent
     static func organizerMeters(for owners: [pid_t: String]) -> [pid_t: MeterReading<MenuItemRef>] {
+        meterReads += 1
         var readings = owners.mapValues { _ in missingMeter }
         for item in meters where owners[item.pid] == item.bundleID { readings[item.pid] = .found(item) }
         return readings
     }
     static func withSnapshot<T>(_ body: () -> T) -> T { body() }
     static func placeholderOnlyOwners() -> [pid_t: String] { [:] }
+    static var extrasReply: [MenuItemRef]? = []
+    static func supplementaryReading(for owners: [pid_t: String], skipping known: Set<pid_t>,
+                                     budget: TimeInterval, requireComplete: Bool = false) -> [MenuItemRef]? { extrasReply }
     static func supplementaryItems(for owners: [pid_t: String], skipping known: Set<pid_t>,
-                                   budget: TimeInterval, requireComplete: Bool = false) -> [MenuItemRef] { [] }
+                                   budget: TimeInterval, requireComplete: Bool = false) -> [MenuItemRef] { extrasReply ?? [] }
     static func hasLiveBar() -> Bool { fatalError() }
     static func slotCounts() -> [pid_t: Int] { fatalError() }
     static func ownButtonFrames() -> [CGRect] { [] }
@@ -451,6 +473,7 @@ private enum OrganizerControllerTests {
         try AppController.testSharedSwitch(defaults: defaults, root: root)
         AppController.testHostedAndMirror(defaults: defaults)
         AppController.testMeterRefresh(defaults: defaults)
+        AppController.testLiveOrganizer(defaults: defaults)
         AppController.testOwnerChanges(defaults: defaults)
         AppController.testHostedAnchors(defaults: defaults)
         try AppController.testNativeRecovery(defaults: defaults, root: root)
@@ -1227,6 +1250,172 @@ private extension AppController {
             exit(1)
         }
         print("Open rows discard exited owners and reused process IDs without closing on unrelated exits.")
+    }
+
+    static func testLiveOrganizer(defaults: UserDefaults) {
+        let home = URL(fileURLWithPath: "/test/Reader.app")
+        let previous = BarMode.ProcessInfo.processInfo
+        defer {
+            BarMode.ProcessInfo.processInfo = previous
+            NSRunningApplication.running = []
+            MenuItems.meters = []
+            MenuAccess.visible = []
+        }
+        var failures = [String]()
+        for major in [27, 26, 28] {
+            BarMode.ProcessInfo.processInfo.operatingSystemVersion.majorVersion = major
+            let owner = NSRunningApplication("test.organizer.paused", 712001, home)
+            let item = MenuItemRef(bundleID: owner.bundleIdentifier!, pid: owner.processIdentifier,
+                                   identifier: "reader", classic: major == 27 ? nil : .init(), originalOwner: owner)
+            NSRunningApplication.running = [owner]
+            MenuAccess.visible = [item]
+            let controller = AppController(defaults: defaults)
+            if major != 27 { controller.classic = ClassicBar() }
+            controller.phase = .paused
+            controller.recentOwners = controller.currentOwners()
+            controller.catalog = [item]
+            controller.showOrganizer()
+            let window = controller.organizer!
+            precondition(window.entries.map(\.id) == [item.bundleID])
+            // Only run one trailing read for a burst of requests made
+            // while a scan is in flight, even when its reply is outdated.
+            let scans = MenuAccess.scans + MenuItems.passes
+            MenuAccess.beforeReply = { for _ in 0..<10 { window.refresh() } }
+            window.refresh()
+            if MenuAccess.scans + MenuItems.passes != scans + 2 {
+                failures.append("macOS \(major): repeated refresh queued redundant full scans")
+            }
+            // A newer refresh wins before the retry and while it is in flight.
+            for reply in [false, true] {
+                MenuAccess.visible = []
+                window.refresh()
+                precondition(DispatchQueue.main.pending == 1)
+                if reply {
+                    MenuAccess.beforeReply = { MenuAccess.visible = [item]; window.refresh() }
+                } else {
+                    window.close()
+                    MenuAccess.visible = [item]
+                    controller.showOrganizer()
+                    MenuAccess.visible = []
+                }
+                DispatchQueue.main.nextRead()
+                precondition(window.entries.map(\.id) == [item.bundleID])
+            }
+            if major == 27 {
+                var extra = item
+                extra.isSupplementary = true
+                controller.catalog = [extra]
+                MenuAccess.visible = []
+                MenuItems.extrasReply = nil
+                window.refresh()
+                if DispatchQueue.main.pending == 1 { DispatchQueue.main.nextRead() }
+                if window.entries.isEmpty { failures.append("an unreadable supplementary menu removed a verified row") }
+                MenuItems.extrasReply = []
+                controller.catalog = [extra]
+                window.refresh()
+                DispatchQueue.main.nextRead()
+                precondition(window.entries.isEmpty, "Confirmed empty menus must still be removable")
+            } else {
+                // Simulate a timeout after the first app. Rotate through
+                // unknown owners without dropping the previously known app.
+                let slow = NSRunningApplication("test.paused.slow", 712007, home)
+                let last = NSRunningApplication("test.paused.late", 712008, home)
+                let button = MenuItemRef(bundleID: last.bundleIdentifier!, pid: last.processIdentifier,
+                                         identifier: "later", classic: .init(), originalOwner: last)
+                NSRunningApplication.running = [owner, slow, last]
+                MenuAccess.visible = [button]
+                MenuItems.sampleLimit = 1
+                for _ in 0..<3 { window.refresh() }
+                if Set(window.entries.map(\.id)) != [item.bundleID, button.bundleID] {
+                    failures.append("macOS \(major): last app starved by interrupted scans")
+                }
+                MenuItems.sampleLimit = nil
+                NSRunningApplication.running = [owner]
+            }
+            MenuAccess.visible = [item]
+            window.refresh()
+            precondition(window.entries.map(\.id) == [item.bundleID])
+            // Refresh must be read-only while all originals are visible.
+            // A slow app or a brief rebuild cannot disprove a working button.
+            MenuAccess.visible = []
+            if major != 27 {
+                MenuItems.incomplete = [item.pid]
+                window.refresh()
+                precondition(DispatchQueue.main.pending == 0 && window.entries.count == 1)
+                MenuItems.incomplete = []
+            }
+            window.refresh()
+            precondition(window.entries.count == 1)
+            MenuAccess.visible = [item]
+            DispatchQueue.main.nextRead()
+            precondition(window.entries.count == 1)
+            MenuAccess.visible = []
+            window.refresh()
+            precondition(window.entries.count == 1)
+            DispatchQueue.main.nextRead()
+            if !window.entries.isEmpty { failures.append("macOS \(major): disabled button survives confirmed refresh") }
+            MenuAccess.visible = [item]
+            window.refresh()
+            precondition(window.entries.map(\.id) == [item.bundleID])
+            NSRunningApplication.running = []
+            MenuAccess.visible = []
+            controller.appsChanged()
+            if !window.entries.isEmpty { failures.append("macOS \(major): closed app remains in paused organizer") }
+            precondition(controller.phase == .paused && !controller.visibility.isFiltering)
+            precondition(controller.classic?.starts ?? 0 == 0 && controller.pins.identifiers.isEmpty)
+            window.close()
+        }
+        BarMode.ProcessInfo.processInfo = previous
+        let status = NSRunningApplication("com.bjango.istatmenus.status", 712002)
+        let meter = MenuItemRef(bundleID: status.bundleIdentifier!, pid: status.processIdentifier,
+                                identifier: "cpu", originalOwner: status)
+        let controller = AppController(defaults: defaults)
+        controller.phase = .ready
+        controller.showOrganizer()
+        let window = controller.organizer!
+        precondition(window.entries.isEmpty)
+        NSRunningApplication.running = [status]
+        MenuItems.meters = [meter]
+        controller.appsChanged()
+        if window.entries.map(\.id) != [meter.bundleID] {
+            failures.append("running iStat with a verified button never appeared in the open organizer")
+        }
+        let reads = MenuItems.meterReads
+        NSRunningApplication.running.append(NSRunningApplication("test.unrelated", 712003))
+        controller.appsChanged()
+        precondition(MenuItems.meterReads == reads, "Unrelated apps must not trigger extra meter reads")
+        let relaunched = NSRunningApplication(meter.bundleID, meter.pid)
+        NSRunningApplication.running = [relaunched]
+        MenuItems.meters = [MenuItemRef(bundleID: meter.bundleID, pid: meter.pid,
+                                       identifier: "gpu", originalOwner: relaunched)]
+        controller.appsChanged()
+        if controller.organizerMeters[meter.pid]?.identifier != "gpu" {
+            failures.append("iStat relaunch using the same process ID was missed")
+        }
+        // A new meter helper can take longer than the 350 ms confirmation
+        // delay to publish its first button. No row before positive evidence.
+        NSRunningApplication.running = [status]
+        MenuItems.meters = []
+        controller.appsChanged()
+        controller.meterRetry?.perform()
+        precondition(window.entries.isEmpty)
+        MenuItems.meters = [meter]
+        controller.meterRetry?.perform()
+        if window.entries.map(\.id) != [meter.bundleID] {
+            failures.append("a slow iStat launch needed a manual refresh")
+        }
+        precondition(controller.meterRetry == nil)
+        precondition(controller.catalog.isEmpty && controller.badges.watched.isEmpty)
+        window.close()
+        let closedReads = MenuItems.meterReads
+        NSRunningApplication.running = [status]
+        controller.appsChanged()
+        precondition(MenuItems.meterReads == closedReads)
+        if !failures.isEmpty {
+            for problem in failures { print("FAIL:", problem) }
+            exit(1)
+        }
+        print("Open organizer followed iStat launch and paused app exits on simulated macOS 26, 27 and 28.")
     }
 
     static func testMeterRefresh(defaults: UserDefaults) {

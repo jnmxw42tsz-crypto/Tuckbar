@@ -73,12 +73,13 @@ protocol DirectPressTarget: BarMember {
 
 extension DirectPressTarget {
     func replacement(in candidates: [Self]) -> Self? {
-        guard !identifier.isEmpty else { return nil }
+        // A reappearing handle can have a changed ID while a sibling
+        // inherits the old one. Neither is a safe retry target.
+        guard !identifier.isEmpty, !candidates.contains(where: { sameElement(as: $0) }) else { return nil }
         let matches = candidates.filter {
             $0.pid == pid && $0.bundleID == bundleID && $0.identifier == identifier
         }
-        guard matches.count == 1, !sameElement(as: matches[0]) else { return nil }
-        return matches[0]
+        return matches.count == 1 ? matches[0] : nil
     }
 }
 
@@ -438,7 +439,7 @@ enum MenuItems {
             guard role == kAXMenuBarItemRole || (!system && role == kAXButtonRole) else { continue }
             guard let id = fields[1] as? String else { return nil }
             let identifier = id.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard identifier == item.identifier else { continue }
+            // Preserve all sibling identities for replacement(in:).
             candidates.append(MenuItemRef(bundleID: item.bundleID, pid: pid, name: item.name,
                                           detail: item.detail, slot: item.slot, frame: entry.frame,
                                           button: button, identifier: identifier, fromHit: entry.placeholder,
@@ -700,23 +701,24 @@ extension MenuItems {
             return element
         }
 
-        func extras(for pid: pid_t) -> (AXUIElement, [AnyObject])? {
+        func extras(for pid: pid_t) -> (AXUIElement, AnyObject)? {
             guard let value = metadata(AXUIElementCreateApplication(pid), [kAXExtrasMenuBarAttribute])?.first,
                   let bar = ownedElement(value, by: pid),
-                  let rawChildren = metadata(bar, [kAXChildrenAttribute])?.first,
-                  let children = ClassicMenu.children(rawChildren) else { return nil }
+                  let children = metadata(bar, [kAXChildrenAttribute])?.first else { return nil }
             return (bar, children)
         }
     }
 
     /// A locked row needs only one verified button. A slow or malformed
     /// sibling must not erase it. No label, identifier or action is needed.
-    static func meterButton<Element>(in children: [AnyObject]?, owned: (AnyObject) -> Element?,
-                                     fields: (Element) -> [AnyObject]?) -> MeterReading<Element> {
+    static func meterButton<Element: Hashable>(in children: [AnyObject]?, owned: (AnyObject) -> Element?,
+                                               fields: (Element) -> [AnyObject]?) -> MeterReading<Element> {
         guard let children, children.count <= 64 else { return .inconclusive }
         var complete = true
+        var seen = Set<Element>()
         for child in children {
-            guard let button = owned(child), let values = fields(button), values.count == 3,
+            guard let button = owned(child), seen.insert(button).inserted,
+                  let values = fields(button), values.count == 3,
                   let role = values[0] as? String else { complete = false; continue }
             guard role == kAXMenuBarItemRole else { continue }
             guard let subrole = values[1] as? String,
@@ -742,7 +744,8 @@ extension MenuItems {
         for (pid, id) in ordered where pid > 0 && BarPolicy.nativeMeter(id) {
             guard ProcessInfo.processInfo.systemUptime < reader.deadline else { break }
             guard let app = NSRunningApplication(processIdentifier: pid), !app.isTerminated,
-                  app.bundleIdentifier == id, let (_, children) = reader.extras(for: pid) else { continue }
+                  app.bundleIdentifier == id, let (_, raw) = reader.extras(for: pid),
+                  let children = ClassicMenu.children(raw) else { continue }
             let reading = meterButton(in: children, owned: { reader.ownedElement($0, by: pid) }) {
                 reader.metadata($0, [kAXRoleAttribute, kAXSubroleAttribute, kAXHiddenAttribute])
             }
@@ -759,54 +762,87 @@ extension MenuItems {
         return readings
     }
 
-    /// A filtered host can omit a newly launched helper entirely. Only inspect
-    /// that owner's extras bar, never its ordinary menu bar or window contents.
+    /// An empty list confirms absence. A failed read leaves the owner's
+    /// previous buttons unresolved, including any siblings already read.
+    static func supplementaryButtons<Element: Hashable>(
+        in children: [AnyObject]?, allowingPartial: Bool, owned: (AnyObject) -> Element?,
+        fields: (Element) -> [AnyObject]?
+    ) -> [(button: Element, identifier: String)]? {
+        guard let children, children.count <= 64 else { return nil }
+        var seen = Set<Element>()
+        var batch: [(button: Element, identifier: String)] = []
+        for child in children {
+            guard let button = owned(child), seen.insert(button).inserted else {
+                if allowingPartial { continue }
+                return nil
+            }
+            guard let values = fields(button), values.count == 4, let role = values[0] as? String,
+                  ClassicMenu.optionalField(values[3], as: Bool.self) else { return nil }
+            guard role == kAXMenuBarItemRole, values[1] as? String == "AXMenuExtra",
+                  values[3] as? Bool != true else {
+                if allowingPartial { continue }
+                return nil
+            }
+            guard ClassicMenu.optionalField(values[2], as: String.self) else { return nil }
+            batch.append((button, (values[2] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""))
+        }
+        return batch
+    }
+
+    /// A filtered host can omit a newly launched helper entirely. Discovery
+    /// may still return verified buttons when another owner cannot be read.
     static func supplementaryItems(for owners: [pid_t: String], skipping known: Set<pid_t>,
                                    budget: TimeInterval = 0.45, requireComplete: Bool = false) -> [MenuItemRef] {
-        guard !owners.isEmpty, budget > 0, AXIsProcessTrusted() else { return [] }
+        readSupplementary(owners, skipping: known, budget: budget, requireComplete: requireComplete,
+                          discovering: true) ?? []
+    }
+
+    /// Rechecking existing rows needs a complete answer from each owner.
+    /// Only an explicit empty child list can return an empty result.
+    static func supplementaryReading(for owners: [pid_t: String], skipping known: Set<pid_t>,
+                                     budget: TimeInterval = 0.45, requireComplete: Bool = false) -> [MenuItemRef]? {
+        readSupplementary(owners, skipping: known, budget: budget, requireComplete: requireComplete,
+                          discovering: false)
+    }
+
+    private static func readSupplementary(_ owners: [pid_t: String], skipping known: Set<pid_t>,
+                                          budget: TimeInterval, requireComplete: Bool,
+                                          discovering: Bool) -> [MenuItemRef]? {
+        let pending = owners.filter { !known.contains($0.key) }
+        guard !pending.isEmpty, budget > 0, AXIsProcessTrusted() else { return nil }
         let deadline = ProcessInfo.processInfo.systemUptime + min(0.45, budget)
         let reader = ExtrasReader(deadline: deadline)
-        var result: [MenuItemRef] = []
-        ownerLoop: for (pid, id) in owners where pid > 0 && !known.contains(pid) {
-            guard ProcessInfo.processInfo.systemUptime < deadline else { break }
-            guard let app = candidate(pid), app.bundleIdentifier == id,
-                  let (bar, children) = reader.extras(for: pid),
-                  !children.isEmpty else { continue }
-
-            var seen = Set<AXUIElement>()
-            var batch: [MenuItemRef] = []
-            for child in children {
-                guard let button = reader.ownedElement(child, by: pid), seen.insert(button).inserted else {
-                    if requireComplete { continue ownerLoop }
-                    continue
-                }
-                // A partial batch would cause the caller to hide unresolved
-                // siblings and skip this owner on the next bounded recheck.
-                guard let fields = reader.metadata(button, [kAXRoleAttribute, kAXSubroleAttribute,
-                                                             kAXIdentifierAttribute, kAXHiddenAttribute]),
-                      let role = fields[0] as? String else { continue ownerLoop }
-                guard role == kAXMenuBarItemRole, fields[1] as? String == "AXMenuExtra",
-                      fields[3] as? Bool != true else {
-                    if requireComplete { continue ownerLoop }
-                    continue
-                }
-                guard ClassicMenu.optionalField(fields[2], as: String.self) else { continue ownerLoop }
-                let identifier = (fields[2] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                batch.append(MenuItemRef(bundleID: id, pid: pid, name: app.localizedName ?? id, detail: "",
-                                         slot: batch.count, frame: .zero, button: button,
-                                         identifier: identifier, fromHit: true, originalOwner: app))
-            }
+        let keys = [kAXRoleAttribute, kAXSubroleAttribute, kAXIdentifierAttribute, kAXHiddenAttribute]
+        func readOwner(_ pid: pid_t, _ id: String) -> [MenuItemRef]? {
+            guard pid > 0, ProcessInfo.processInfo.systemUptime < deadline,
+                  let app = candidate(pid), app.bundleIdentifier == id,
+                  let (bar, raw) = reader.extras(for: pid),
+                  let batch = supplementaryButtons(in: raw as? [AnyObject], allowingPartial: discovering && !requireComplete,
+                                                   owned: { reader.ownedElement($0, by: pid) },
+                                                   fields: { reader.metadata($0, keys) }) else { return nil }
             if requireComplete {
-                // Removing a hidden sibling needs stronger evidence than
-                // simple discovery. Reject an owner that changed mid-read.
+                // Reject an owner that changed during the metadata read.
                 guard let latest = reader.metadata(bar, [kAXChildrenAttribute])?.first as? [AnyObject],
-                      latest.count == batch.count, ProcessInfo.processInfo.systemUptime < deadline else { continue }
+                      latest.count == batch.count else { return nil }
                 for (value, item) in zip(latest, batch) {
                     guard let child = reader.ownedElement(value, by: pid), CFEqual(child, item.button)
-                    else { continue ownerLoop }
+                    else { return nil }
                 }
             }
-            if !app.isTerminated { result.append(contentsOf: batch) }
+            guard !app.isTerminated, ProcessInfo.processInfo.systemUptime < deadline else { return nil }
+            return batch.enumerated().map { slot, item in
+                MenuItemRef(bundleID: id, pid: pid, name: app.localizedName ?? id, detail: "",
+                            slot: slot, frame: .zero, button: item.button, identifier: item.identifier,
+                            fromHit: true, originalOwner: app)
+            }
+        }
+        var result: [MenuItemRef] = []
+        for (pid, id) in pending {
+            guard let items = readOwner(pid, id) else {
+                if discovering { continue }
+                return nil
+            }
+            result += items
         }
         return result
     }
