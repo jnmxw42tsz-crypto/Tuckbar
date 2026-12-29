@@ -1,19 +1,19 @@
 <p align="center"><img src="docs/icon.png" width="64" height="64" alt=""></p>
 <h1 align="center">Tuckbar</h1>
-<p align="center">One click opens a second row of Mac menu bar icons.</p>
+<p align="center">Click the three dots to open a second row of Mac menu bar icons.</p>
 <p align="center"><strong>English</strong> · <a href="README.zh-CN.md">简体中文</a></p>
 
 <p align="center">
-  <strong><a href="https://github.com/jnmxw42tsz-crypto/Tuckbar/releases/download/v1.4.4-build17/Tuckbar-1.4.4-build17-macOS-arm64.zip">Download for Apple silicon</a></strong> ·
-  <strong><a href="https://github.com/jnmxw42tsz-crypto/Tuckbar/releases/download/v1.4.4-build17/Tuckbar-1.4.4-build17-macOS-universal.zip">Universal (Intel + Apple silicon)</a></strong>
+  <strong><a href="https://github.com/jnmxw42tsz-crypto/Tuckbar/releases/download/v1.4.4-build18/Tuckbar-1.4.4-build18-macOS-arm64.zip">Download for Apple silicon</a></strong> ·
+  <strong><a href="https://github.com/jnmxw42tsz-crypto/Tuckbar/releases/download/v1.4.4-build18/Tuckbar-1.4.4-build18-macOS-universal.zip">Universal (Intel + Apple silicon)</a></strong>
 </p>
-<p align="center"><a href="https://github.com/jnmxw42tsz-crypto/Tuckbar/releases/tag/v1.4.4-build17">1.4.4 pre-release · Build 17 · Checksums</a> · <a href="https://github.com/jnmxw42tsz-crypto/Tuckbar/releases/download/v1.4.4-build17/Tuckbar-v1.4.4-build17-source.zip">Source ZIP</a></p>
+<p align="center"><a href="https://github.com/jnmxw42tsz-crypto/Tuckbar/releases/tag/v1.4.4-build18">1.4.4 pre-release · Build 18 · Checksums</a> · <a href="https://github.com/jnmxw42tsz-crypto/Tuckbar/releases/download/v1.4.4-build18/Tuckbar-v1.4.4-build18-source.zip">Source ZIP</a></p>
 
 ![Illustration of the three-dot tray above a second row of sample icons](docs/preview.svg)
 
 1. Unzip **Tuckbar**, move it to **Applications** and open it.
 2. Allow **Accessibility** when prompted. No screen recording required.
-3. Click the three-dot tray to open the row. Right-click → **Organize Icons…** to choose apps.
+3. Right-click the three dots and choose **Organize Icons…** to move apps.
 
 **macOS 12+** · On macOS 28+, original icons stay visible. Ad hoc signed without Developer ID or Apple notarization. macOS may block launch.
 

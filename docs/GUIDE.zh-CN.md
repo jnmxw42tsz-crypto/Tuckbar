@@ -1,6 +1,6 @@
 # Tuckbar 使用指南
 
-[返回首页](../README.zh-CN.md) · [English](GUIDE.md) · [1.4.4 预发布版 · 构建 17](https://github.com/jnmxw42tsz-crypto/Tuckbar/releases/tag/v1.4.4-build17)
+[返回首页](../README.zh-CN.md) · [English](GUIDE.md) · [1.4.4 预发布版 · 构建 18](https://github.com/jnmxw42tsz-crypto/Tuckbar/releases/tag/v1.4.4-build18)
 
 ## 安装或更新
 
@@ -8,8 +8,8 @@
 
 | Mac 机型 | 下载 |
 | --- | --- |
-| Apple 芯片 | [Tuckbar-1.4.4-build17-macOS-arm64.zip](https://github.com/jnmxw42tsz-crypto/Tuckbar/releases/download/v1.4.4-build17/Tuckbar-1.4.4-build17-macOS-arm64.zip) |
-| Intel、Apple 芯片或不确定机型 | [Tuckbar-1.4.4-build17-macOS-universal.zip](https://github.com/jnmxw42tsz-crypto/Tuckbar/releases/download/v1.4.4-build17/Tuckbar-1.4.4-build17-macOS-universal.zip) |
+| Apple 芯片 | [Tuckbar-1.4.4-build18-macOS-arm64.zip](https://github.com/jnmxw42tsz-crypto/Tuckbar/releases/download/v1.4.4-build18/Tuckbar-1.4.4-build18-macOS-arm64.zip) |
+| Intel、Apple 芯片或不确定机型 | [Tuckbar-1.4.4-build18-macOS-universal.zip](https://github.com/jnmxw42tsz-crypto/Tuckbar/releases/download/v1.4.4-build18/Tuckbar-1.4.4-build18-macOS-universal.zip) |
 
 > [!IMPORTANT]
 > 此版本使用临时签名，尚未使用 Developer ID 签名，也未经 Apple 公证。macOS 可能会阻止打开。请参阅 [Apple 的安全说明](https://support.apple.com/zh-cn/102445)。
@@ -28,7 +28,7 @@
 
 右击带三个小点的托盘，选「**整理图标…**」。同一应用的所有按钮会一起移动，Tuckbar 会记住你的选择。带锁的项目会说明留在顶栏的原因，例如 iStat Menus 的实时读数。
 
-若 iStat Menus 刚重启，等顶栏重新显示读数后，在整理窗口按 **⌘R** 即可刷新，无需重开窗口。
+iStat Menus 启动或重启后，整理窗口会自动检查。若顶栏已有读数，列表里仍看不到 iStat Menus，按 **⌘R** 刷新即可。
 
 | 想做什么 | 在整理窗口中操作 |
 | --- | --- |
