@@ -1,5 +1,13 @@
 import Foundation
 
+/// The organizer needs evidence for one locked meter row per owner.
+/// A timed-out or partial read cannot establish that its last button is gone.
+enum MeterReading<Item> {
+    case found(Item)
+    case absent
+    case inconclusive
+}
+
 protocol BarMember {
     var pid: pid_t { get }
     var bundleID: String { get }

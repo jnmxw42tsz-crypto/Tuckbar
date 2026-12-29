@@ -96,8 +96,9 @@ final class AppController: NSObject, NSApplicationDelegate {
     private var organizer: IconOrganizer?
     // Only verified read-only meters belong here. They must never enter
     // the app catalog used for hiding, badges, or drawer actions.
-    private var organizerMeters: [MenuItemRef] = []
+    private var organizerMeters: [pid_t: MenuItemRef] = [:]
     private var meterRead = 0
+    private var meterRetry: DispatchWorkItem?
     private var nativeTemporaryID: String?
     private var nativeRecoveryBlocked = false
     private var requestingNativeAccess = false
@@ -160,6 +161,7 @@ final class AppController: NSObject, NSApplicationDelegate {
         visibility.restore()
         restoreNative(bestEffort: true)
         rescan?.cancel()
+        meterRetry?.cancel()
         barChanges.stop()
         workspaceObservation?.invalidate()
         permissionCheck?.invalidate()
@@ -960,20 +962,64 @@ final class AppController: NSObject, NSApplicationDelegate {
     }
 
     private func refreshOrganizerMeters() {
+        meterRetry?.cancel()
+        meterRetry = nil
         meterRead += 1
-        let request = meterRead
         var owners = [pid_t: String]()
         for app in NSWorkspace.shared.runningApplications where !app.isTerminated {
             if let id = app.bundleIdentifier, BarPolicy.nativeMeter(id) {
                 owners[app.processIdentifier] = id
             }
         }
-        guard !owners.isEmpty else { organizerMeters = []; return }
-        MenuAccess.read({ MenuItems.organizerMeters(for: owners) }) { [weak self] meters in
-            guard let self, self.meterRead == request, self.organizer?.isVisible == true,
-                  AXIsProcessTrusted() else { return }
-            self.organizerMeters = meters
+        organizerMeters = organizerMeters.filter { currentOwner(of: $0.value) }
+        guard !owners.isEmpty else { return }
+        readOrganizerMeters(owners, request: meterRead)
+    }
+
+    private func canReadMeters(_ request: Int) -> Bool {
+        request == meterRead && phase != .exiting && !nativeRecoveryBlocked &&
+            organizer?.isVisible == true && AXIsProcessTrusted()
+    }
+
+    /// Compare each process independently. A live meter can briefly rebuild
+    /// its buttons. Require two complete empty reads before removing it.
+    private func readOrganizerMeters(_ owners: [pid_t: String], request: Int,
+                                     confirming: Set<pid_t>? = nil) {
+        MenuAccess.read({ MenuItems.organizerMeters(for: owners) }) { [weak self] readings in
+            guard let self, self.canReadMeters(request) else { return }
+            var retry = [pid_t: String]()
+            var empty = Set<pid_t>()
+            for (pid, id) in owners {
+                if let old = self.organizerMeters[pid], !self.currentOwner(of: old) {
+                    self.organizerMeters[pid] = nil
+                }
+                switch readings[pid] ?? .inconclusive {
+                case .found(let item):
+                    guard item.pid == pid, item.bundleID == id, self.currentOwner(of: item) else { continue }
+                    self.organizerMeters[pid] = item
+                case .absent:
+                    if confirming?.contains(pid) == true {
+                        self.organizerMeters[pid] = nil
+                    } else if confirming == nil {
+                        empty.insert(pid)
+                        retry[pid] = id
+                    }
+                case .inconclusive:
+                    retry[pid] = id
+                }
+            }
             self.updateOrganizer()
+            // A single targeted retry also recovers a missed first read.
+            // A newer refresh or a closed window supersedes this request.
+            guard confirming == nil, !retry.isEmpty else { return }
+            let work = DispatchWorkItem { [weak self, retry, empty] in
+                guard let self, self.meterRead == request else { return }
+                self.meterRetry = nil
+                guard self.canReadMeters(request) else { return }
+                self.readOrganizerMeters(retry, request: request, confirming: empty)
+            }
+            self.meterRetry = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: work)
         }
     }
 
@@ -993,12 +1039,7 @@ final class AppController: NSObject, NSApplicationDelegate {
         } else if lastHost != nil, lastHost == menuHost {
             unavailable = Set(current.filter { $0.isSupplementary && missingPins[$0.pid] == $0.bundleID }.map(\.bundleID))
         }
-        let meters = organizerMeters.filter { item in
-            guard BarPolicy.nativeMeter(item.bundleID), let original = item.originalOwner,
-                  let app = NSRunningApplication(processIdentifier: item.pid), !app.isTerminated,
-                  app.bundleIdentifier == item.bundleID else { return false }
-            return app.isEqual(original)
-        }
+        let meters = organizerMeters.values.filter { BarPolicy.nativeMeter($0.bundleID) && currentOwner(of: $0) }
         // The organizer also needs to know which system controls disappeared
         // with the committed filter so it can omit inaccessible groups.
         var displayed = mode == .hosted ? managedHidden : Set(chosenItems.map(\.bundleID))
@@ -1455,6 +1496,11 @@ final class AppController: NSObject, NSApplicationDelegate {
 
     private func appsChanged() {
         guard phase != .exiting else { return }
+        // Meter helpers aren't part of the actionable catalog, and can
+        // exit or relaunch without changing the set of app PIDs.
+        let meterCount = organizerMeters.count
+        organizerMeters = organizerMeters.filter { currentOwner(of: $0.value) }
+        if organizerMeters.count != meterCount { updateOrganizer() }
         let owners = currentOwners()
         // Scans pause while a row is visible. Remove stale targets now,
         // including relaunches that reused their former process IDs.

@@ -1,6 +1,6 @@
 # Tuckbar user guide
 
-[Home](../README.md) · [简体中文](GUIDE.zh-CN.md) · [1.4.4 pre-release · Build 16](https://github.com/jnmxw42tsz-crypto/Tuckbar/releases/tag/v1.4.4)
+[Home](../README.md) · [简体中文](GUIDE.zh-CN.md) · [1.4.4 pre-release · Build 17](https://github.com/jnmxw42tsz-crypto/Tuckbar/releases/tag/v1.4.4-build17)
 
 ## Install or update
 
@@ -8,8 +8,8 @@ Requires macOS 12 Monterey or later. Download **one** ZIP. The release includes 
 
 | Mac | Download |
 | --- | --- |
-| Apple silicon | [Tuckbar-1.4.4-macOS-arm64.zip](https://github.com/jnmxw42tsz-crypto/Tuckbar/releases/download/v1.4.4/Tuckbar-1.4.4-macOS-arm64.zip) |
-| Intel, Apple silicon or unsure | [Tuckbar-1.4.4-macOS-universal.zip](https://github.com/jnmxw42tsz-crypto/Tuckbar/releases/download/v1.4.4/Tuckbar-1.4.4-macOS-universal.zip) |
+| Apple silicon | [Tuckbar-1.4.4-build17-macOS-arm64.zip](https://github.com/jnmxw42tsz-crypto/Tuckbar/releases/download/v1.4.4-build17/Tuckbar-1.4.4-build17-macOS-arm64.zip) |
+| Intel, Apple silicon or unsure | [Tuckbar-1.4.4-build17-macOS-universal.zip](https://github.com/jnmxw42tsz-crypto/Tuckbar/releases/download/v1.4.4-build17/Tuckbar-1.4.4-build17-macOS-universal.zip) |
 
 > [!IMPORTANT]
 > This build has an ad hoc signature. It lacks Developer ID signing and Apple notarization. macOS may block it. See [Apple’s guide to downloaded apps](https://support.apple.com/en-us/102445).
@@ -27,6 +27,8 @@ Requires macOS 12 Monterey or later. Download **one** ZIP. The release includes 
 ## Choose your icons
 
 Right-click the three-dot tray and select **Organize Icons…**. Moving an app moves all its buttons. Tuckbar remembers your choices. Locks explain why some items, including live meters like iStat Menus, stay in the menu bar.
+
+If iStat Menus has just restarted, wait for its readings to return to the menu bar and press **⌘R** in the organizer. You can keep the window open.
 
 | Action | In the organizer |
 | --- | --- |

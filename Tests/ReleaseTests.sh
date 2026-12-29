@@ -60,7 +60,7 @@ BUILD
 revision=0
 snapshot() {
     revision=$((revision+1))
-    tag="v0.$revision"
+    tag="v0.$revision${1:-}"
     plutil -replace CFBundleShortVersionString -string "${tag#v}" Resources/Info.plist
     git add .
     git -c user.name=Fixture -c user.email=test@example.invalid commit --no-gpg-sign -qm "$tag"
@@ -139,6 +139,9 @@ done
 
 snapshot
 reject 'Usage' binary "$tag"
+for suffix in -build -build0 -build01 -build-1 -build1x -build1-build2; do
+    reject 'Usage' source "$tag$suffix"
+done
 reject 'Missing tag' source v99.99
 git tag --no-sign v99.98
 reject 'Tag and app version differ' source v99.98
@@ -151,7 +154,20 @@ echo 'Test fixture only' > LICENSE
 snapshot
 reject 'Include Tools/verify-universal.sh' source "$tag"
 cp "$root/Tools/verify-universal.sh" Tools/
-snapshot
+snapshot .1
+
+# A new build of the same version can have its own tag and source archive.
+(
+    wrong="$tag-build${build_number}0"
+    git tag --no-sign "$wrong"
+    reject 'Tag and app build differ' source "$wrong"
+    tag="$tag-build$build_number"
+    git tag --no-sign "$tag"
+    output="build/releases/Tuckbar-$tag"
+    accept source "$tag"
+    grep -Fxq "Tag $tag" "$output-source/REVISION.txt"
+    [[ -s "$output-source/Tuckbar-$tag-source.zip" ]]
+)
 
 # Exercise the actual verifier on signed Mach-O fixtures without starting
 # either slice. Opting into an arm64 build must not relax the release default.

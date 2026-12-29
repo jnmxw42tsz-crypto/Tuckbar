@@ -10,9 +10,15 @@ Tuckbar targets macOS 12 Monterey and later. The universal app includes native c
 | --- | --- | --- |
 | macOS 12 through 15 | `classic` | Divider behavior has automated coverage. Desktop checks remain open. |
 | macOS Tahoe 26 | `classic` | Placement and duplicate icons still need desktop checks on 26.3.1 and 26.7. |
-| macOS 27 with the [menu bar interface](../Sources/MenuVisibility.m) | `hosted` | Builds 14–16 selected this mode on Apple silicon running macOS 27.2.1. |
-| macOS 28 or later | `mirror` | Simulated coverage only. Builds 14–16 skip the private interface and native switch recovery. The second row leaves original icons visible. |
+| macOS 27 with the [menu bar interface](../Sources/MenuVisibility.m) | `hosted` | Builds 14–17 selected this mode on Apple silicon running macOS 27.2.1. |
+| macOS 28 or later | `mirror` | Simulated coverage only. Builds 14–17 skip the private interface and native switch recovery. The second row leaves original icons visible. |
 | macOS 27 without that interface | `mirror` | The second row should leave original icons visible. Desktop verification remains open. |
+
+## Tuckbar 1.4.4 build 17
+
+The [build 17 pre-release](https://github.com/jnmxw42tsz-crypto/Tuckbar/releases/tag/v1.4.4-build17) fixes a disappearing row in **Organize Icons**. **Refresh Icons** keeps a verified iStat Menus row through incomplete reads. Tuckbar checks again after 350 ms and removes the row when the owner exits or both complete reads find no visible meter. A slow relaunch may need another refresh. The [controller tests](../Tests/OrganizerControllerTests.swift) simulate late replies, missing buttons and process replacement.
+
+On Apple silicon running macOS 27.2.1, the organizer showed one locked iStat row after each of 40 refreshes across two launches. Ten refreshes preserved the search and selection. Two further bursts of five ⌘R presses each ended with one row. The second row contained no duplicate iStat button. After the upgrade, renewing Accessibility access for the installed copy restored the organizer. Access persisted across a restart. Both app packages passed the native startup check. Intel hardware remains untested.
 
 ## Tuckbar 1.4.4 build 16
 

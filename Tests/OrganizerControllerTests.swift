@@ -288,8 +288,11 @@ private enum MenuAccess {
 
 private enum MenuItems {
     static var meters = [MenuItemRef]()
-    static func organizerMeters(for owners: [pid_t: String]) -> [MenuItemRef] {
-        meters.filter { owners[$0.pid] == $0.bundleID }
+    static var missingMeter: MeterReading<MenuItemRef> = .absent
+    static func organizerMeters(for owners: [pid_t: String]) -> [pid_t: MeterReading<MenuItemRef>] {
+        var readings = owners.mapValues { _ in missingMeter }
+        for item in meters where owners[item.pid] == item.bundleID { readings[item.pid] = .found(item) }
+        return readings
     }
     static func withSnapshot<T>(_ body: () -> T) -> T { body() }
     static func placeholderOnlyOwners() -> [pid_t: String] { [:] }
@@ -447,6 +450,7 @@ private enum OrganizerControllerTests {
         try AppController.testOrganizer(defaults: defaults, root: root)
         try AppController.testSharedSwitch(defaults: defaults, root: root)
         AppController.testHostedAndMirror(defaults: defaults)
+        AppController.testMeterRefresh(defaults: defaults)
         AppController.testOwnerChanges(defaults: defaults)
         AppController.testHostedAnchors(defaults: defaults)
         try AppController.testNativeRecovery(defaults: defaults, root: root)
@@ -1223,6 +1227,134 @@ private extension AppController {
             exit(1)
         }
         print("Open rows discard exited owners and reused process IDs without closing on unrelated exits.")
+    }
+
+    static func testMeterRefresh(defaults: UserDefaults) {
+        let host = NSRunningApplication("com.apple.MenuBarAgent", 711000)
+        let owner = NSRunningApplication("test.organizer.reader", 711001)
+        let status = NSRunningApplication("com.bjango.istatmenus.status", 711002)
+        let app = MenuItemRef(bundleID: owner.bundleIdentifier!, pid: owner.processIdentifier,
+                              identifier: "reader", originalOwner: owner)
+        let meter = MenuItemRef(bundleID: status.bundleIdentifier!, pid: status.processIdentifier,
+                                identifier: "cpu", originalOwner: status)
+        NSRunningApplication.running = [host, owner, status]
+        MenuAccess.visible = []
+        MenuItems.missingMeter = .inconclusive
+        TBMenuVisibility.requests = []
+        let controller = AppController(defaults: defaults)
+        defer {
+            controller.visibility.restore()
+            TBMenuVisibility.requests = nil
+            NSRunningApplication.running = []
+            MenuItems.meters = []
+            MenuItems.missingMeter = .absent
+            MenuAccess.visible = []
+        }
+        controller.lastHost = host.processIdentifier
+        controller.catalog = [app]
+        controller.applySelection()
+        DispatchQueue.main.nextRead() // initial geometry
+        controller.showOrganizer()
+        let window = controller.organizer!
+        func meterCount() -> Int {
+            window.entries.filter { $0.id == meter.bundleID && !$0.inDrawer && !$0.movable }.count
+        }
+        func finishRefresh() {
+            let scans = MenuAccess.scans
+            guard let work = controller.rescan else { fatalError("Expected scheduled organizer refresh") }
+            work.perform()
+            DispatchQueue.main.nextRead() // delayed app discovery
+            DispatchQueue.main.nextRead() // refreshed geometry
+            precondition(MenuAccess.scans == scans + 1 && !controller.refreshInFlight && !controller.refreshNeeded)
+        }
+        func retryMeter() {
+            guard let retry = controller.meterRetry else { fatalError("Expected a meter retry") }
+            retry.perform()
+            precondition(controller.meterRetry == nil, "Meter retry must be bounded")
+        }
+        finishRefresh() // opening the organizer also requests a scan
+        precondition(meterCount() == 0, "Running iStat alone cannot establish a button")
+        MenuItems.meters = [meter]
+        retryMeter()
+        precondition(meterCount() == 1)
+
+        // The meter's separate AX request can time out while its original
+        // owner is still running. Refresh Icons must keep the verified row.
+        MenuItems.meters = []
+        for first in [MeterReading<MenuItemRef>.inconclusive, .absent] {
+            MenuItems.missingMeter = first
+            window.refresh()
+            precondition(meterCount() == 1, "Refresh Icons removed the verified row on the first miss")
+            MenuItems.missingMeter = .inconclusive
+            retryMeter()
+            finishRefresh()
+            precondition(meterCount() == 1, "The locked iStat row disappeared after discovery and layout")
+        }
+        precondition(controller.managedHidden == [app.bundleID] && controller.badges.watched == [app.bundleID])
+        precondition(controller.pins.identifiers.isEmpty && TBMenuVisibility.requests?.count == 1)
+
+        // A new host triggers full discovery instead of an incremental scan.
+        // Its inventory contains apps, never the separately read meters.
+        let newHost = NSRunningApplication("com.apple.MenuBarAgent", 711003)
+        NSRunningApplication.running = [newHost, owner, status]
+        MenuAccess.visible = [app]
+        window.refresh()
+        let superseded = controller.meterRetry!
+        MenuItems.meters = [meter]
+        window.refresh()
+        precondition(superseded.isCancelled && controller.meterRetry == nil)
+        finishRefresh()
+        precondition(controller.lastHost == newHost.processIdentifier && meterCount() == 1)
+        precondition(window.entries.filter(\.inDrawer).map(\.id) == [app.bundleID])
+
+        // A newer Refresh Icons result wins even if the old retry already
+        // read an empty bar and its reply is waiting on the main queue.
+        MenuItems.meters = []
+        MenuItems.missingMeter = .absent
+        window.refresh()
+        MenuAccess.beforeReply = {
+            MenuItems.meters = [meter]
+            window.refresh()
+        }
+        retryMeter()
+        finishRefresh()
+        precondition(meterCount() == 1, "Stale empty reply overrode a newer result")
+
+        // Only two explicit empty readings can retire a live owner's row.
+        MenuItems.meters = []
+        window.refresh()
+        precondition(meterCount() == 1)
+        retryMeter()
+        finishRefresh()
+        precondition(meterCount() == 0)
+        // The owner may still be rebuilding its bar on the next refresh.
+        window.refresh()
+        precondition(meterCount() == 0, "Do not invent a row for an empty bar")
+        MenuItems.meters = [meter]
+        retryMeter()
+        finishRefresh()
+        precondition(meterCount() == 1, "A late first button should appear without reopening the window")
+
+        // A late result must not transfer the row to a different launch,
+        // even when the new status process reuses the same PID and bundle ID.
+        let replacement = NSRunningApplication(meter.bundleID, meter.pid)
+        MenuAccess.beforeReply = {
+            NSRunningApplication.running = [newHost, owner, replacement]
+            controller.appsChanged()
+            precondition(!window.entries.contains { $0.id == meter.bundleID })
+        }
+        window.refresh()
+        finishRefresh()
+        precondition(!window.entries.contains { $0.id == meter.bundleID })
+        MenuItems.meters = [MenuItemRef(bundleID: meter.bundleID, pid: meter.pid, identifier: "cpu",
+                                       originalOwner: replacement)]
+        window.refresh()
+        finishRefresh()
+        precondition(meterCount() == 1)
+        NSRunningApplication.running = [newHost, owner]
+        controller.appsChanged()
+        precondition(!window.entries.contains { $0.id == meter.bundleID }, "Quit meter stayed in the organizer")
+        print("Refresh Icons passed iStat missed reads, stale replies, confirmed removal, relaunch and exit.")
     }
 
     static func testHostedAndMirror(defaults: UserDefaults) {

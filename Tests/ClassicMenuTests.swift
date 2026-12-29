@@ -15,6 +15,62 @@ private struct ClassicFixture: DirectPressTarget, Equatable {
 
 @main
 enum ClassicMenuTests {
+    private static func checkMeterButtons(_ check: (Bool, String) -> Void) {
+        // Each handle indexes a simulated AX reply. A nil reply means the
+        // child timed out. A foreign handle must never be queried.
+        var reads = [Int]()
+        func expect(_ replies: [[AnyObject]?]?, _ expected: MeterReading<Int>, _ reason: String,
+                    foreign: Int? = nil) {
+            reads.removeAll()
+            let children = replies?.indices.map { NSNumber(value: $0) }
+            let result = MenuItems.meterButton(in: children, owned: { child -> Int? in
+                guard let index = child as? Int, index != foreign else { return nil }
+                return index
+            }, fields: { index in
+                reads.append(index)
+                return replies?[index]
+            })
+            switch (result, expected) {
+            case (.absent, .absent), (.inconclusive, .inconclusive): check(true, reason)
+            case let (.found(actual), .found(wanted)): check(actual == wanted, reason)
+            default: check(false, reason)
+            }
+        }
+
+        let role = kAXMenuBarItemRole as NSString, extra = "AXMenuExtra" as NSString
+        let visible: [AnyObject] = [role, extra, NSNumber(value: false)]
+        let hidden: [AnyObject] = [role, extra, NSNumber(value: true)]
+        let unrelated: [AnyObject] = [kAXButtonRole as NSString, extra, NSNull()]
+        expect(nil, .inconclusive, "An unreadable bar cannot prove a meter disappeared")
+        expect([], .absent, "An explicitly empty extras bar has no meter")
+        expect([hidden, unrelated], .absent, "Hidden and unrelated children do not establish a meter")
+        expect(Array(repeating: visible, count: 65), .inconclusive, "Reject oversized bars before reading children")
+        check(reads.isEmpty, "Do not inspect an oversized bar")
+        expect(Array(repeating: hidden, count: 63) + [visible], .found(63), "The last permitted child can be a meter")
+
+        expect([nil, hidden], .inconclusive, "A hidden sibling cannot resolve a timeout")
+        expect([visible], .inconclusive, "A child owned by another PID cannot confirm absence", foreign: 0)
+        check(reads.isEmpty, "Never read another PID's fields")
+        expect([[role, extra]], .inconclusive, "A truncated reply leaves visibility unknown")
+        expect([[NSNull(), extra, NSNull()]], .inconclusive, "Missing role is not an unrelated role")
+        expect([[role, NSNull(), NSNull()]], .inconclusive, "An unreadable subrole cannot confirm a menu extra")
+        expect([[role, "AXUnknown" as NSString, NSNull()]], .absent, "Require the explicit AXMenuExtra subrole")
+        expect([[role, extra, "false" as NSString]], .inconclusive, "Reject malformed visibility")
+        expect([[role, extra, NSNull()]], .found(0), "A meter needs no identifier, title or optional hidden flag")
+        for var error in [AXError.noValue, .attributeUnsupported, .cannotComplete, .invalidUIElement] {
+            let value = AXValueCreate(.axError, &error)!
+            let optional = error == .noValue || error == .attributeUnsupported
+            expect([[role, extra, value]], optional ? .found(0) : .inconclusive,
+                   "Distinguish an unsupported visibility field from an interrupted read")
+        }
+
+        expect([visible, nil, unrelated], .found(0), "One verified button is sufficient for the locked row")
+        check(reads == [0], "Stop before a slow sibling can erase a successful read")
+        expect([nil, visible, [role], hidden, visible, nil], .found(4),
+               "A verified sibling resolves timeouts, foreign children and malformed replies", foreign: 1)
+        check(reads == [0, 2, 3, 4], "Skip foreign handles and stop at the first verified sibling")
+    }
+
     static func main() {
         var checks = 0
         func check(_ ok: Bool, _ message: String) {
@@ -119,6 +175,7 @@ enum ClassicMenuTests {
         meters.rootUnavailable(pid: 61, id: "com.bjango.istatmenus.status", error: .cannotComplete)
         check(!meters.complete && !meters.completeExceptForUnplacedItems && meters.unresolved == [61],
               "A timed-out native meter prevents grouping and confirmation")
+        checkMeterButtons(check)
 
         // Construct a local reference for the test process. No AX read is needed.
         let origin = ClassicMenuOrigin(application: .current, uniqueIdentifier: true)

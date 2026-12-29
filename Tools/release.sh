@@ -7,8 +7,8 @@ export LC_ALL=C TZ=UTC
 
 fail() { printf 'Release stopped. %s\n' "$*" >&2; exit 1; }
 usage() {
-    echo 'Usage: bash Tools/release.sh source vX.Y' >&2
-    echo '       bash Tools/release.sh binary vX.Y --submit-to-apple' >&2
+    echo 'Usage: bash Tools/release.sh source vX.Y[.Z][-buildN]' >&2
+    echo '       bash Tools/release.sh binary vX.Y[.Z][-buildN] --submit-to-apple' >&2
     exit 64
 }
 
@@ -19,7 +19,7 @@ case "$mode" in
     binary) [[ $# == 3 && "${3:-}" == --submit-to-apple ]] || usage ;;
     *) usage ;;
 esac
-[[ "$tag" =~ ^v[0-9]+\.[0-9]+(\.[0-9]+)?$ ]] || usage
+[[ "$tag" =~ ^v[0-9]+\.[0-9]+(\.[0-9]+)?(-build[1-9][0-9]*)?$ ]] || usage
 [[ -e .git ]] || fail 'Run from a Git checkout of Tuckbar.'
 commit=$(git rev-parse --verify --quiet "refs/tags/$tag^{commit}") || fail "Missing tag $tag."
 [[ "$(git rev-parse HEAD)" == "$commit" ]] || fail "Check out $tag before packaging."
@@ -58,9 +58,11 @@ src="$work/$name"
 plist="$src/Resources/Info.plist"
 identifier=local.tuckbar.MenuDrawer
 [[ "$(plutil -extract CFBundleIdentifier raw "$plist")" == "$identifier" ]] || fail 'Wrong bundle identifier.'
-[[ "v$(plutil -extract CFBundleShortVersionString raw "$plist")" == "$tag" ]] || fail 'Tag and app version differ.'
+versionTag=${tag%-build*}
+[[ "v$(plutil -extract CFBundleShortVersionString raw "$plist")" == "$versionTag" ]] || fail 'Tag and app version differ.'
 build=$(plutil -extract CFBundleVersion raw "$plist")
 [[ "$build" =~ ^[1-9][0-9]*$ ]] || fail 'Expected a positive build number.'
+[[ "$tag" == "$versionTag" || "$tag" == "$versionTag-build$build" ]] || fail 'Tag and app build differ.'
 [[ -s "$src/LICENSE" ]] || fail 'Include the project LICENSE in the release tag.'
 [[ -s "$src/Tools/verify-universal.sh" ]] || fail 'Include Tools/verify-universal.sh in the release tag.'
 minimum=$(plutil -extract LSMinimumSystemVersion raw "$plist")
