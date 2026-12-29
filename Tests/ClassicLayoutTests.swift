@@ -144,6 +144,14 @@ enum ClassicLayoutTests {
         let parked: [CGRect] = [.zero, rect(-200), rect(1512), rect(965).offsetBy(dx: 0, dy: 90)]
         let mixed = parked + [a, b, right]
         let mixedLayout = layout(narrow, items: mixed + [rect(1300)])
+        let side = CGRect(x: -1920, y: -170, width: 1920, height: 1080)
+        let elsewhere = CGRect(x: -500, y: -166, width: 28, height: 24)
+        let screens = ClassicLayout(screen: screen, tray: tray, items: [elsewhere, .zero, rect(-4000)],
+                                    protected: [], windows: [elsewhere, tray], otherScreens: [side])
+        check(screens.parkedIndices == [1, 2] && !screens.canPresentUnplaced(),
+              "An occupied second menu bar rules out guessing that a frameless item is parked")
+        check(screens.onAnotherScreen(elsewhere) && !screens.onAnotherScreen(rect(-4000)),
+              "Distinguish global display coordinates from offscreen parking")
         check(!layout(narrow).canPresentUnplaced(excluding: line),
               "An unknown slot to the right of the tray can belong to a frameless app")
         check(layout(narrow, protected: [pin, clock]).canPresentUnplaced(excluding: line),

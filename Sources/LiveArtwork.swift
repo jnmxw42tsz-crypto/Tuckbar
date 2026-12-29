@@ -127,18 +127,20 @@ final class LiveArtworkCenter {
         MenuAccess.read({
             let end = min(expires, DispatchTime.now() + 0.42)
             var extras: [pid_t: [MenuItemRef]] = [:]
-            var results: [(Int, ArtworkReader.Frame?)] = []
+            var results: [(Int, ArtworkReader.Frame?, Int?)] = []
             for offset in targets.indices {
                 guard !request.isCancelled, DispatchTime.now() < end else { break }
                 let index = targets[(cursor + offset) % targets.count]
+                var disputed: Int?
                 let frame = autoreleasepool { () -> ArtworkReader.Frame? in
                     let item = items[index]
                     guard let launch = launches[item.pid], !launch.isTerminated,
                           launch.isEqual(NSRunningApplication(processIdentifier: item.pid)) else { return nil }
                     return ArtworkReader.read(item, previous: previous[index], deadline: end, ticket: request,
-                                              allowAlias: unique.contains(index), extras: &extras)
+                                              allowAlias: unique.contains(index), extras: &extras,
+                                              disputedPixels: { disputed = $0 })
                 }
-                results.append((index, frame))
+                results.append((index, frame, disputed))
             }
             return results
         }) { [weak self] results in
@@ -147,10 +149,11 @@ final class LiveArtworkCenter {
             self.expiry = nil
             let now = DispatchTime.now()
             guard now < expires else { self.restart(.retry); return }
-            for (index, read) in results {
+            for (index, read, disputed) in results {
                 let frame: ArtworkReader.Frame?
                 if launches[items[index].pid]?.isTerminated == false {
-                    frame = self.badgeHistory[index, default: EmbeddedBadgeHistory()].verified(read)
+                    frame = self.badgeHistory[index, default: EmbeddedBadgeHistory()]
+                        .verified(read, disputedPixels: disputed)
                 } else {
                     self.badgeHistory[index] = nil
                     frame = nil

@@ -159,6 +159,17 @@ private extension Drawer {
         check(key(8, "ＣＡＦＥ") && highlighted == 8, "Width and accents do not block name lookup")
         time += 1
         check(key(49, "微信") && highlighted == 9, "Committed CJK text takes precedence over the physical key")
+        check(key(49, "微信。") && key(36, "Cockpit Tools") && key(76, "A+B") &&
+              opened.isEmpty && revealed.isEmpty && settings == 0,
+              "Committing text with punctuation or spaces cannot open the previously selected app")
+        check(key(49, "微信", flags: .option) && key(36, "A+B", flags: .option) &&
+              opened.isEmpty && revealed.isEmpty,
+              "Committing text with Option cannot reveal the previous icon")
+        check(key(49, " ") && key(36, "\r") && key(76, "\u{3}") && key(49, "\u{A0}", flags: .option) &&
+              opened == Array(repeating: "test.9", count: 3) && revealed == ["test.9"],
+              "Space, Return, keypad Enter and Option-Space still act on the selection")
+        opened.removeAll()
+        revealed.removeAll()
         time += 1
         key(0, "SecretDetail")
         key(0, "8")
@@ -643,16 +654,27 @@ private extension Drawer {
         check(focusButton.target === originalTarget && focusButton.action == action, "Retain original target")
         focusButton.performClick(nil)
         check(opened.count == 1 && opened[0].0 == "example.8" && !opened[0].1, "Dispatch only the original action")
-        if let screen = NSScreen.screens.first {
+        do {
+            // The exclusion logic only carries the screen reference. No
+            // desktop or attached display is needed to exercise these clicks.
+            let screen = NSScreen()
             let frame = NSRect(x: 100, y: 100, width: 25, height: 26)
             anchor = BarAnchor(frame: frame, screen: screen)
-            outsideClick(at: NSPoint(x: 103, y: 103))
+            let dismiss = outsideClickHandler()
+            dismiss(NSPoint(x: 103, y: 103))
             check(anchor != nil, "The tray's own click is handled by its action")
             statusImageWidthChanged(by: 15)
-            outsideClick(at: NSPoint(x: 90, y: 103))
+            dismiss(NSPoint(x: 90, y: 103))
             check(anchor != nil, "Resizing the tray exclusion area preserves the open drawer")
-            outsideClick(at: NSPoint(x: 50, y: 103))
+            dismiss(NSPoint(x: 50, y: 103))
             check(anchor == nil && buttons.isEmpty, "Outside click dismisses the normal row")
+            panel.contentView = makeContent(entries, widthLimit: 220, open: { _, _ in preconditionFailure() },
+                                            options: { _ in preconditionFailure() })
+            anchor = BarAnchor(frame: frame, screen: screen)
+            dismiss(NSPoint(x: 50, y: 103))
+            check(anchor != nil && !buttons.isEmpty, "A delayed monitor callback cannot close a newer row")
+            outsideClickHandler()(NSPoint(x: 50, y: 103))
+            check(anchor == nil && buttons.isEmpty, "The new row still responds to its own outside click")
         }
         print("Drawer artwork passed \(liveChecks) checks.")
         close()

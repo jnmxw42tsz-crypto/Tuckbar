@@ -54,12 +54,17 @@ struct ClassicLayout {
     let items: [CGRect]
     let protected: [CGRect]
     private let windows: [CGRect]
+    private let otherScreens: [CGRect]
+    private let hasOtherSlots: Bool
 
-    init(screen: CGRect, tray: CGRect, items: [CGRect], protected: [CGRect], windows: [CGRect]) {
+    init(screen: CGRect, tray: CGRect, items: [CGRect], protected: [CGRect], windows: [CGRect],
+         otherScreens: [CGRect] = []) {
         self.screen = screen
         self.tray = tray
         self.items = items
         self.protected = protected
+        self.otherScreens = otherScreens
+        self.hasOtherSlots = windows.contains { Self.inAnyStrip($0, on: otherScreens) }
         // A status item can have identical backing and content rectangles.
         // Preserve every distinct rectangle, including near-coincident ones.
         var distinct = [CGRect]()
@@ -116,6 +121,18 @@ struct ClassicLayout {
 
     private func inStrip(_ frame: CGRect) -> Bool { Self.inStrip(frame, on: screen) }
 
+    private static func inAnyStrip(_ frame: CGRect, on screens: [CGRect]) -> Bool {
+        screens.contains {
+            inStrip(frame, on: $0) && frame.maxX > $0.minX && frame.minX < $0.maxX
+        }
+    }
+
+    /// AX reports global coordinates. A button on a different display is
+    /// neither primary-bar overflow nor proof that a folded target vanished.
+    func onAnotherScreen(_ frame: CGRect) -> Bool {
+        Self.inAnyStrip(frame, on: otherScreens)
+    }
+
     private func onDisplay(_ frame: CGRect) -> Bool {
         inStrip(frame) && frame.minX >= screen.minX - 1 && frame.maxX <= screen.maxX + 1 &&
             frame.minY < tray.maxY && frame.maxY > tray.minY
@@ -127,6 +144,7 @@ struct ClassicLayout {
         let row = slot(for: tray, in: slots)
         return items.indices.filter {
             let frame = items[$0]
+            if onAnotherScreen(frame) { return false }
             if frame.isEmpty || frame.maxX <= screen.minX || frame.minX >= screen.maxX ||
                 frame.maxY <= screen.minY || frame.midY > screen.minY + 45 { return true }
             guard let row else { return false }
@@ -265,7 +283,7 @@ struct ClassicLayout {
     /// strip, including slots between known owners and beyond the tray.
     func canPresentUnplaced(excluding divider: CGRect? = nil) -> Bool {
         let observed = slots
-        guard let anchor = slot(for: tray, in: observed) else { return false }
+        guard !hasOtherSlots, let anchor = slot(for: tray, in: observed) else { return false }
         let separator = divider.flatMap { $0.width < 100 ? slot(for: $0, in: observed) : nil }
         let known = protected.compactMap { slot(for: $0, in: observed) }
         return observed.allSatisfy { window in

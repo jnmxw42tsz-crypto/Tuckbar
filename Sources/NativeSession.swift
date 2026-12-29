@@ -105,10 +105,18 @@ final class NativeSession {
         })
     }
 
+    /// Keep the same verified enclosing owner throughout a reveal. The
+    /// controller compares it with the live application before both writes.
+    func singleOwner(for id: String) -> String? {
+        guard !recoveryPending else { return nil }
+        if let target = temporarilyRevealed, target.members == [id] { return target.owner }
+        return claims.first { $0.members == [id] }?.owner
+    }
+
     /// The caller also verifies a single live button. An app-wide switch
     /// covering several members can never be opened one member at a time.
     func canRevealOnly(_ id: String) -> Bool {
-        !recoveryPending && hidden.contains(id) && claims.contains { $0.members == [id] }
+        hidden.contains(id) && singleOwner(for: id) != nil
     }
 
     /// True only for a confirmed change to the requested switch. Never run a
@@ -187,13 +195,15 @@ final class NativeSession {
         let before = try read()
         let plan = try NativeSwitches.plan(data: before, desired: desired, owners: owners,
                                            previous: claims, held: held)
+        // Recovery reads again. Relinquish known manual changes first so
+        // a subsequent user disable cannot look like one of our own.
+        try respectOverrides(plan.held)
         if plan.unresolved {
             // Never add claims while identities from a prior update are in
             // doubt. A restore-only pass releases all safe rows first.
             try recover()
             return
         }
-        try respectOverrides(plan.held)
         try commit(plan, before: before)
     }
 

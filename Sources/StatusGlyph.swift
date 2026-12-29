@@ -282,7 +282,15 @@ enum StatusGlyph {
               let bytes = context.data?.assumingMemoryBound(to: UInt8.self) else { return nil }
         context.draw(source, in: CGRect(x: 0, y: 0, width: source.width, height: source.height))
         let offsets = stride(from: 3, to: context.bytesPerRow * source.height, by: 4)
-        guard let peak = offsets.lazy.map({ Int(bytes[$0]) }).max(), peak > 0 else { return nil }
+        // A changed resource with a colored status accent would leave a
+        // permanent notification on the fallback, even after a live clear.
+        var peak = 0
+        for i in offsets {
+            let r = bytes[i - 3], g = bytes[i - 2], b = bytes[i - 1]
+            guard max(r, g, b) - min(r, g, b) <= 4 else { return nil }
+            peak = max(peak, Int(bytes[i]))
+        }
+        guard peak > 0 else { return nil }
         for i in offsets { bytes[i] = UInt8(Int(bytes[i]) * 255 / peak) }
         guard let mask = context.makeImage() else { return nil }
         return NSImage(cgImage: mask, size: NSSize(width: 34, height: 28))

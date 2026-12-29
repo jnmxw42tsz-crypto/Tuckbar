@@ -189,7 +189,7 @@ enum StatusArtworkTests {
         // Both have a square 8 x 8 bounding box and 75% coverage, but no filled center.
         case divided, hollow
         // Single runs can also describe a slanted bar or a narrow waist.
-        case slanted, pinched, cross, hourglass
+        case slanted, pinched, cross, tallCross, wideCross, hourglass
     }
 
     private static func glyph(_ color: Pixel, _ shape: Shape, type: UTType) -> Data {
@@ -212,6 +212,8 @@ enum StatusArtworkTests {
                 case .slanted: filled = (0..<6).contains(u - v / 3)
                 case .pinched: filled = !(3...4).contains(v) || (3...4).contains(u)
                 case .cross: filled = (2...5).contains(u) || (2...5).contains(v)
+                case .tallCross: filled = (1...6).contains(u) || (3...4).contains(v)
+                case .wideCross: filled = (3...4).contains(u) || (1...6).contains(v)
                 case .hourglass: filled = v == 0 || v == 7 || (1...6).contains(u)
                 default: filled = dx * dx + dy * dy <= side * side
                 }
@@ -288,6 +290,45 @@ enum StatusArtworkTests {
         check(!StatusArtwork(image: nil, mark: nil).needsDot, "An absent source invented a dot.")
     }
 
+    // Sample a circle at fractional coordinates. At small sizes the faint
+    // pixels around the rim can span an extra row or column.
+    private static func checkFractionalDots() {
+        for type in [UTType.png, .tiff] {
+            for (owner, color, expected) in [(chat, blue, ArtworkMark.blueDot), (codex, blue, .blueDot),
+                                              (weChat, red, .redDot)] {
+                // An 8×8 sample grid antialiases each pixel. A single
+                // center sample keeps the disk fully opaque at its edges.
+                for (radius, xOffset, yOffset, grid) in [
+                    (2.0, 0.5, 0.5, 8), (2.5, 0.0, 0.5, 8), (3.0, 0.0, 0.375, 8),
+                    (3.0, 0.5, 0.5, 8), (4.0, 0.25, 0.5, 8),
+                    (5.0, 0.625, 0.625, 1), (5.5, 0.25, 0.125, 1)
+                ] {
+                    let raw = raster(type, width: 48) { x, y in
+                        if (12..<24).contains(x) && (8..<24).contains(y) { return gray }
+                        let dx = Double(x - 32) - xOffset, dy = Double(y - 10) - yOffset
+                        guard abs(dx) <= radius + 1, abs(dy) <= radius + 1 else { return clear }
+                        var covered = 0
+                        for row in 0..<grid {
+                            for column in 0..<grid {
+                                let u = dx + (Double(column) + 0.5) / Double(grid)
+                                let v = dy + (Double(row) + 0.5) / Double(grid)
+                                if u * u + v * v <= radius * radius { covered += 1 }
+                            }
+                        }
+                        let total = grid * grid
+                        func shade(_ value: UInt8) -> UInt8 { UInt8((Int(value) * covered + total / 2) / total) }
+                        return (shade(color.0), shade(color.1), shade(color.2), shade(color.3))
+                    }
+                    let frame = ArtworkFrame(owner: owner, data: raw)
+                    check(frame?.mark == expected && frame?.presentation().needsDot == false,
+                          "Lost a fractional \(expected) of radius \(radius) at \(xOffset),\(yOffset).")
+                    check(ArtworkFrame(owner: owner, data: raw, buttonLabels: ["no dot"], previous: frame) == nil,
+                          "A fractional \(expected) of radius \(radius) survived an explicit clear.")
+                }
+            }
+        }
+    }
+
     private static func checkEmbeddedDots() {
         for type in [UTType.png, .tiff] {
             for (owner, color, mark, label, conflict) in [
@@ -309,6 +350,7 @@ enum StatusArtworkTests {
                       matching?.presentation().image?.isTemplate == false && matching?.presentation().needsDot == false,
                       "Preserve the original colored disk once, with or without matching labels.")
                 for (button, child) in [(["no dot"], []), ([], ["无状态点"]), ([conflict], []),
+                                        ([label], [mark == .redDot ? "无红色圆点" : "无蓝色圆点"]),
                                         ([label], ["No status dot"]), (["无状态点"], [label]),
                                         ([label], [conflict]), ([conflict], [label])] {
                     for previous in [nil, matching] {
@@ -399,13 +441,20 @@ enum StatusArtworkTests {
         check(ArtworkFrame(owner: weChat, data: Data(), imageLabels: ["红点"]) == nil,
               "A malformed image response must fall back without a stale mark.")
         for pair in [["badge 3", "badge 4"], ["badge 3", "badge 3+"],
-                     ["badge 3", "角标：0"], ["Badge: 0", "badge 3"]] {
+                     ["badge 3", "角标：0"], ["Badge: 0", "badge 3"],
+                     ["badge 3", "角标：０"], ["badge 3", "badge 100"]] {
             for previous in [nil, stamped] {
                 check(ArtworkFrame(owner: weChat, data: plain, imageLabels: pair, previous: previous) == nil,
                       "Do not show disputed numeric artwork as a plain glyph or a confirmed count: \(pair).")
             }
             check(ArtworkFrame(owner: weChat, data: redPixels, imageLabels: pair)?.mark == .redDot,
                   "Conflicting counts cannot override a verified solid disk.")
+        }
+        check(imageMark(["badge 3", "角标：３"], owner: weChat) == .embeddedCount("3"),
+              "A duplicate field in full-width characters agrees with an explicit count.")
+        for raw in ["badge 100", "角标：９"] {
+            check(ArtworkFrame(owner: weChat, data: plain, imageLabels: [raw]) == nil,
+                  "An unsupported numeric stamp must not pass through as plain artwork.")
         }
         check(ArtworkFrame(owner: weChat, data: plain, imageLabels: ["badge 0"])?.bitmap != nil,
               "An explicit zero alone should preserve the plain glyph.")
@@ -442,6 +491,19 @@ enum StatusArtworkTests {
               "One owner's history leaked to another owner.")
         history = EmbeddedBadgeHistory()
         check(history.verified(three)?.mark == .embeddedCount("3"), "A new session inherited old evidence.")
+        for labels in [["badge 3", "badge 0"], ["角标：３"]] {
+            history = EmbeddedBadgeHistory()
+            var disputed: Int?
+            let first = ArtworkFrame(owner: weChat, data: bytes, imageLabels: labels,
+                                     disputedPixels: { disputed = $0 })
+            check(history.verified(first, disputedPixels: disputed) == nil, "Displayed a disputed first stamp.")
+            check(history.verified(nil) == nil && history.verified(stamp(nil)) == nil,
+                  "Losing the first stamp's labels exposed the disputed pixels.")
+            check(history.verified(stamp(nil, data: alternate)) == nil && history.verified(three) == nil,
+                  "Re-encoding or relabeling cleared the dispute without a redraw.")
+            check(history.verified(stamp(nil, data: fresh))?.bitmap != nil,
+                  "Changed plain artwork stayed hidden after an initial dispute.")
+        }
     }
 
     private static func checkPins() {
@@ -469,6 +531,7 @@ enum StatusArtworkTests {
         checkDecoding()
         checkGrayLabels()
         checkDots()
+        checkFractionalDots()
         checkEmbeddedDots()
         checkLabels()
         checkBadgeHistory()

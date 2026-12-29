@@ -7,7 +7,8 @@ enum ArtworkReader {
     typealias Frame = ArtworkFrame
 
     static func read(_ item: MenuItemRef, previous: Frame?, deadline: DispatchTime,
-                     ticket: Progress, allowAlias: Bool, extras: inout [pid_t: [MenuItemRef]]) -> Frame? {
+                     ticket: Progress, allowAlias: Bool, extras: inout [pid_t: [MenuItemRef]],
+                     disputedPixels: (Int) -> Void = { _ in }) -> Frame? {
         func current() -> Bool { !ticket.isCancelled && DispatchTime.now() < deadline }
         func valid(_ element: AXUIElement) -> Bool {
             var pid: pid_t = 0
@@ -76,9 +77,11 @@ enum ArtworkReader {
             imageLabels = []
         }
         guard current() else { return nil }
+        var disputed: Int?
         let frame = Frame(owner: id, data: bytes, buttonLabels: buttonLabels,
-                          imageLabels: imageLabels, previous: previous)
+                          imageLabels: imageLabels, previous: previous, disputedPixels: { disputed = $0 })
         guard current() else { return nil }
+        if let disputed { disputedPixels(disputed) }
         if bytes == nil && frame == nil {
             // An app can expose a second AX representation of its native
             // button. A single matching stable ID on BOTH sides is required.
@@ -93,7 +96,7 @@ enum ArtworkReader {
             }
             guard current(), let match = item.replacement(in: extras[item.pid] ?? []) else { return nil }
             return read(match, previous: previous, deadline: deadline, ticket: ticket,
-                        allowAlias: false, extras: &extras)
+                        allowAlias: false, extras: &extras, disputedPixels: disputedPixels)
         }
         return frame
     }

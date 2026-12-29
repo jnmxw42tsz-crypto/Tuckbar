@@ -207,6 +207,25 @@ enum NativeSwitchesTests {
         let throughHelper = plan(helperOnly, [helper])
         check(throughHelper.hidden == [helper] && throughHelper.claims.first?.owner == app,
               "an outer app can be represented solely by its validated helper")
+        // A live helper or parent can appear before macOS updates the
+        // switch membership. Leave that app alone while managing others.
+        let sibling = "com.example.writer.sibling"
+        for (listed, live) in [([app], [app: app, helper: app]),
+                               ([helper], [app: app, helper: app]),
+                               ([helper], [helper: app, sibling: app]),
+                               ([app, helper], [app: app, helper: app, sibling: app])] {
+            let data = fixture([(app, true, listed), (second, true, [second])])
+            let desired = Set(live.keys).union([second])
+            let partial = try NativeSwitches.plan(data: data, desired: desired, owners: live,
+                                                  previous: [], held: [])
+            check(partial.hidden == [second] && readRows(partial.data).map { $0.1 } == [true, false],
+                  "an incomplete app switch cannot cover a newly observed sibling")
+        }
+        let newSibling = try NativeSwitches.plan(data: throughHelper.data, desired: [helper, sibling],
+                                                 owners: [helper: app, sibling: app],
+                                                 previous: throughHelper.claims, held: [])
+        check(newSibling.claims.isEmpty && newSibling.hidden.isEmpty && readRows(newSibling.data)[0].1,
+              "release an exact singleton when a new sibling makes it ambiguous")
         let afterExit = try! NativeSwitches.plan(data: throughHelper.data, desired: [], owners: [:],
                                                   previous: throughHelper.claims, held: [])
         check(readRows(afterExit.data)[0].1 && afterExit.claims.isEmpty && !afterExit.unresolved,

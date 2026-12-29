@@ -252,6 +252,8 @@ enum ClassicMenuTests {
         check(match([fresh, other]) == fresh, "Replace only by a unique stable identifier")
         check(match([fresh], allowReplacement: false) == nil, "An incomplete owner cannot authorize replacement")
         check(match([fresh, ClassicFixture(handle: 4)]) == nil, "Ambiguous identifier")
+        check(match([fresh, ClassicFixture(handle: fresh.handle, identifier: "other")]) == nil,
+              "A replacement button cannot have two identities in one owner reading")
         check(match([ClassicFixture(handle: 2, pid: 35)]) == nil, "Never switch to a restarted process")
         check(match([ClassicFixture(handle: 1, bundleID: "example.other")]) == nil, "Recycled PID")
         check(match([ClassicFixture(handle: 1, identifier: "changed"), fresh]) == nil,

@@ -586,14 +586,23 @@ final class Drawer {
            let index = buttons.firstIndex(where: { $0 === focused }), highlighted != index {
             highlight(index)
         }
+        if !modifiers.contains(.option), selectByName(event) { return true }
+        let activationKey = [36, 49, 76].contains(event.keyCode)
+        if activationKey, let text = event.characters, !text.isEmpty {
+            // Input methods can commit a phrase on Space or Return. Even
+            // unsearchable text must not open or reveal the previous item.
+            let gesture = event.keyCode == 49
+                ? text == " " || text == "\u{A0}"  // Space or Option-Space
+                : ["\r", "\n", "\u{3}"].contains(text)
+            guard gesture else { return true }
+        }
         if modifiers.contains(.option) {
-            guard [36, 49, 76].contains(event.keyCode) else { return false }
+            guard activationKey else { return false }
             // Consume an unavailable reveal too. Passing Option+Space on
             // to a focused NSButton could turn it into a normal click.
             if !event.isARepeat { _ = buttons[highlighted ?? 0].revealIfRequested(event) }
             return true
         }
-        if selectByName(event) { return true }
         switch event.keyCode {
         case 53:
             close()
@@ -618,15 +627,24 @@ final class Drawer {
         close()
     }
 
+    private func outsideClickHandler() -> (NSPoint) -> Void {
+        // A queued monitor callback belongs only to the row that installed it.
+        { [weak self, rowVersion] point in
+            guard let self, self.rowVersion == rowVersion else { return }
+            self.outsideClick(at: point)
+        }
+    }
+
     private func installMonitors() {
         let clicks: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
-        globalMonitor = NSEvent.addGlobalMonitorForEvents(matching: clicks) { [weak self] _ in
-            self?.outsideClick(at: NSEvent.mouseLocation)
+        let dismiss = outsideClickHandler()
+        globalMonitor = NSEvent.addGlobalMonitorForEvents(matching: clicks) { _ in
+            dismiss(NSEvent.mouseLocation)
         }
         localMonitor = NSEvent.addLocalMonitorForEvents(matching: clicks) { [weak self] event in
             guard let self else { return event }
             if event.window !== self.panel {
-                self.outsideClick(at: NSEvent.mouseLocation)
+                dismiss(NSEvent.mouseLocation)
             }
             return event
         }

@@ -178,9 +178,15 @@ enum NativeSwitches {
         // silently treat such a helper as a standalone app.
         let identities = desired.union(owners.keys).union(owners.values)
         let spellings = Dictionary(grouping: identities, by: { $0.lowercased() })
+        let liveGroups = Dictionary(grouping: owners, by: { $0.value.lowercased() })
         var heldIDs = Set(held.map { $0.lowercased() })
         func wanted(_ claim: Claim) -> Bool {
+            // A switch covers the entire app. A stale list can omit a
+            // newly observed helper, or the parent may now have its own
+            // button. Neither case is safe to treat as a singleton.
             guard claim.members.isSubset(of: desired),
+                  !desired.contains(claim.owner) || claim.members.contains(claim.owner),
+                  liveGroups[claim.owner.lowercased()]?.allSatisfy({ claim.members.contains($0.key) }) != false,
                   owners[claim.owner] == nil || owners[claim.owner] == claim.owner else { return false }
             return claim.ids.allSatisfy { id in
                 let key = id.lowercased()

@@ -39,11 +39,11 @@ enum InventoryTests {
         check(partial.items == baseline && partial.unresolved, "Retain unresolved siblings")
         let reduced = BarInventory(items: [a, c, d], slots: [1: 2, 2: 1], live: true)
         let first = reduced.updating(baseline, hidden: [])
-        check(first.items == baseline && first.confirm == [1: 2], "Confirm visible removal")
+        check(first.items == baseline && first.confirm.mapValues(\.survivors) == [1: [a, c]], "Confirm visible removal")
         let last = reduced.updating(first.items, hidden: [], confirming: first.confirm)
         check(last.items == [a, c, d] && last.confirm.isEmpty, "Retire only the missing button")
         let absent = none.updating(baseline, hidden: [])
-        check(absent.confirm == [1: 0, 2: 0], "All buttons could be temporarily absent")
+        check(absent.confirm.mapValues(\.survivors) == [1: [], 2: []], "All buttons could be temporarily absent")
         check(none.updating(baseline, hidden: [], confirming: absent.confirm).items.isEmpty,
               "An app may remove all its buttons without quitting")
         let timeout = BarInventory<Extra>(items: [], slots: [:], live: false)
@@ -55,6 +55,27 @@ enum InventoryTests {
         let replace1 = replaced.updating(baseline, hidden: [])
         let replace2 = replaced.updating(replace1.items, hidden: [], confirming: replace1.confirm)
         check(replace2.items == [a, d, e], "Confirm a replacement and removal in the same scan")
+        // Two monitors can report different subsets of the same size.
+        // A matching count is not confirmation of the surviving buttons.
+        let alternate = BarInventory(items: [b, c, d], slots: [1: 2, 2: 1], live: true)
+        let split = alternate.updating(first.items, hidden: [], confirming: first.confirm)
+        let repeated = BarInventory(items: [c, b, d], slots: [1: 2, 2: 1], live: true)
+        let settled = repeated.updating(split.items, hidden: [], confirming: split.confirm)
+        let aliasOnly = BarInventory(items: [e, d], slots: [1: 4, 2: 1], live: true)
+        let unresolved = aliasOnly.updating(baseline, hidden: [])
+        var failures = 0
+        if split.items != baseline || split.confirm.isEmpty {
+            print("FAIL: two different partial button lists retired a still-present sibling")
+            failures += 1
+        }
+        if unresolved.items != baseline || !unresolved.unresolved {
+            print("FAIL: mixed a partial replacement with the old group and introduced a duplicate")
+            failures += 1
+        }
+        if failures > 0 { exit(1) }
+        check(settled.items == [b, c, d] && settled.confirm.isEmpty,
+              "Two identical survivor sets confirm removal even if the display order changed")
+        check(replace1.items == baseline, "A partial alias must not split the group before confirmation")
         let moved = BarInventory(items: [d, c, a, b], slots: [1: 3, 2: 1], live: true)
         check(moved.updating(baseline, hidden: []).items == baseline, "Space changes don't reorder existing entries")
 
@@ -63,6 +84,19 @@ enum InventoryTests {
         // button and a new sibling. Neither display should duplicate it.
         let waiting = BarInventory(items: [a], slots: [1: 1, 2: 1], live: true)
         check(waiting.updating([], hidden: []).unresolved, "Wait for a second app still publishing its button")
+        let halfReady = BarInventory(items: [a, d], slots: [1: 2, 2: 1], live: true)
+        var started = [Extra]()
+        for _ in 0..<5 {
+            let next = halfReady.updating(started, hidden: [])
+            guard next.unresolved && next.items == [d] else {
+                print("FAIL: a partially discovered app could be hidden before its second button was usable")
+                exit(1)
+            }
+            started = next.items
+        }
+        let nowReady = BarInventory(items: [a, b, d], slots: [1: 2, 2: 1], live: true)
+        check(nowReady.updating(started, hidden: []).items == [d, a, b],
+              "A new owner joins as soon as the whole group can be reached")
         let ready = BarInventory(items: [a, d], slots: [1: 1, 2: 1], live: true)
         let originals = ready.updating([a], hidden: [a.bundleID]).items
         check(originals == [a, d], "A delayed first button appears once")
@@ -131,13 +165,13 @@ enum InventoryTests {
               "Never revalidate across mismatched identities")
         let uninstalled = visible(none, owners, [relaunched])
         let missing = uninstalled.inventory.updating(pair, hidden: uninstalled.deferred)
-        check(missing.items == pair && missing.confirm == [a.pid: 0], "A single missing sample remains tentative")
+        check(missing.items == pair && missing.confirm.mapValues(\.survivors) == [a.pid: []], "A single missing sample remains tentative")
         let extrasTimeout = none.recheckingExtras(pair, selected: owners) { _, _ in nil }
         let kept = extrasTimeout.inventory.updating(pair, hidden: extrasTimeout.deferred, confirming: missing.confirm)
         check(kept.items == pair && kept.confirm.isEmpty && extrasTimeout.deferred == [a.bundleID],
               "An unavailable extras bar cannot complete an earlier empty reading")
         let partialHost = aOnly.recheckingExtras(pair, selected: owners) { _, _ in nil }
-        check(partialHost.inventory.updating(pair, hidden: partialHost.deferred, confirming: [a.pid: 1]).items == pair,
+        check(partialHost.inventory.updating(pair, hidden: partialHost.deferred, confirming: [a.pid: .init(original: pair, survivors: [a])]).items == pair,
               "A partial host and an inconclusive extras read cannot erase a sibling")
         let retired = visible(none, owners, [])
         check(retired.inventory.updating(pair, hidden: retired.deferred, confirming: missing.confirm).items.isEmpty,
@@ -158,7 +192,7 @@ enum InventoryTests {
             let launched = Dictionary(uniqueKeysWithValues: survivors.map { ($0.pid, $0.bundleID) })
             var previous = survivors.flatMap { [$0, Extra(pid: $0.pid, button: 1)] }
             var sweep = MenuOwnerSweep()
-            var pending = [pid_t: Int]()
+            var pending = BarInventory<Extra>.Confirmations()
             for _ in 0..<(2 * ((count + 3) / 4)) {
                 let selected = sweep.next(launched, confirming: Set(pending.keys))
                 let sampled = none.recheckingExtras(previous, selected: selected) { pid, _ in
@@ -186,8 +220,57 @@ enum InventoryTests {
                 check(delayed.unresolved && delayed.items.count >= count, "A later sibling needs another scan")
             }
         }
+        let liveA = Extra(pid: 1, button: 5, identifier: "alpha")
+        let liveB = Extra(pid: 1, button: 6, identifier: "beta")
+        let reassigned = Extra(pid: 1, button: 5, identifier: "other")
+        let partialA = BarInventory(items: [liveA], slots: [1: 1], live: true)
+        let changed = BarInventory(items: [reassigned], slots: [1: 1], live: true)
+        let maybe = partialA.updating([liveA, liveB], hidden: [])
+        let different = changed.updating(maybe.items, hidden: [], confirming: maybe.confirm)
+        guard different.items == [liveA, liveB] && !different.confirm.isEmpty else {
+            print("FAIL: a reused button with a different identifier confirmed an unrelated removal")
+            exit(1)
+        }
+        check(changed.updating(different.items, hidden: [], confirming: different.confirm).items == [reassigned],
+              "A repeated change can still confirm the new button")
         checkHiddenGroups(check)
+        checkRebuiltExtra(check)
         print("Automatic grouping passed \(checks) checks.")
+    }
+
+    private static func checkRebuiltExtra(_ check: (Bool, String) -> Void) {
+        let original = Extra(pid: 7, button: 1, identifier: "stable")
+        let rebuilt = Extra(pid: 7, button: 2, identifier: "stable")
+        let newer = Extra(pid: 7, button: 3, identifier: "stable")
+        let other = Extra(pid: 8, button: 1)
+        let owners = [original.pid: original.bundleID]
+        var groups = HiddenMenuGroups<Extra>()
+        func sample(_ batch: [Extra], _ current: Extra = original) -> [Extra]? {
+            groups.retain(owners)
+            return groups.updating([other, current], complete: batch, requested: owners)
+        }
+        check(sample([original]) == nil, "An exact extras-bar read leaves the row alone")
+        check(sample([rebuilt]) == nil, "One different handle cannot redirect a click")
+        guard sample([rebuilt]) == [other, rebuilt] else {
+            print("FAIL: a hidden app rebuilding its sole named button left a stale row handle")
+            exit(1)
+        }
+        check(sample([newer], rebuilt) == nil && sample([], rebuilt) == nil &&
+              sample([newer], rebuilt) == nil, "A missing read breaks a replacement sequence")
+        groups.interrupt()
+        check(sample([newer], rebuilt) == nil && sample([newer], rebuilt) == [other, newer],
+              "After interruption a replacement needs two new complete reads")
+        let anonymous = Extra(pid: 7, button: 4)
+        let renamed = Extra(pid: 7, button: 5, identifier: "different")
+        let hosted = Extra(pid: 7, button: 6, isSupplementary: false, identifier: "stable")
+        for suspect in [[renamed], [anonymous], [rebuilt, rebuilt], [hosted], [other]] {
+            check(sample(suspect, newer) == nil && sample(suspect, newer) == nil,
+                  "No ambiguous, incomplete, foreign or differently named replacement")
+        }
+        check(sample([rebuilt], hosted) == nil && sample([rebuilt], hosted) == nil,
+              "The same name cannot turn a native slot into a supplementary button")
+        check(sample([original], newer) == nil && sample([rebuilt], newer) == nil,
+              "Two different candidates cannot confirm one another")
     }
 
     private static func checkHiddenGroups(_ check: (Bool, String) -> Void) {

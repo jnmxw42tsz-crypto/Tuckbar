@@ -19,6 +19,7 @@ enum OriginalAnchorTests {
     }
 
     static func main() {
+        testCachedHandle()
         testMissingOwner()
         testIsolation()
         testMembership()
@@ -26,6 +27,26 @@ enum OriginalAnchorTests {
         testGeometry()
         testDispatch()
         print("Original anchor passed \(checks) checks.")
+    }
+
+    private static func testCachedHandle() {
+        func accepts(_ status: AXError, pid: pid_t = 0, single: Bool = true, supplementary: Bool = false,
+                     identifier: String = "tray") -> Bool {
+            OriginalAnchor.acceptsCachedHandle(status, pid: pid, expected: 7, singleHosted: single,
+                                                supplementary: supplementary, identifier: identifier)
+        }
+        check(accepts(.success, pid: 7, single: false, supplementary: true, identifier: ""),
+              "A valid cached button can still be checked against its owner")
+        check(!accepts(.success, pid: 9), "Never disregard a contradictory owner")
+        check(accepts(.invalidUIElement),
+              "A dead handle for a named single hosted button must allow fresh verification")
+        check(!accepts(.invalidUIElement, pid: 9) && !accepts(.invalidUIElement, identifier: "") &&
+              !accepts(.invalidUIElement, single: false) &&
+              !accepts(.invalidUIElement, supplementary: true),
+              "An invalid cached handle cannot establish a unique original by itself")
+        for error in [AXError.failure, .cannotComplete, .apiDisabled, .noValue, .attributeUnsupported] {
+            check(!accepts(error, pid: 7), "An inconclusive PID read cannot authorize a replacement")
+        }
     }
 
     private static func testMembership() {
@@ -142,10 +163,10 @@ enum OriginalAnchorTests {
     private static func testIdentityAndActions() {
         func action(_ id: String, secondary: Bool = false, original: String = "tray", current: String = "tray",
                     retained: Bool = true, single: Bool = true, hostedButton: Bool = true,
-                    actions: [String]? = [press, menu]) -> OriginalReadiness {
+                    actions: [String]? = [press, menu], retainedExtra: Bool = false) -> OriginalReadiness {
             OriginalAnchor.action(id: id, secondary: secondary, original: original, current: current,
                                   retained: retained, singleHosted: single, isHostedButton: hostedButton,
-                                  actions: actions)
+                                  actions: actions, retainedExtra: retainedExtra)
         }
         check(OriginalAnchor.compatible("tray", "tray"), "Equal identifiers")
         check(OriginalAnchor.compatible("", "tray") && OriginalAnchor.compatible("tray", ""),
@@ -181,6 +202,16 @@ enum OriginalAnchorTests {
                          actions: [menu]) == .accessibility(menu), "A retained anonymous extra can show its menu")
         }
         for id in popovers {
+            check(action(id, retained: false, single: false, retainedExtra: true) == .primaryClick &&
+                  action(id, original: "", current: "", retained: false, single: false, retainedExtra: true) == .primaryClick,
+                  "A sole retained owner extra can identify the distinct live host button for \(id)")
+            check(action(id, current: "other", retained: false, single: false, retainedExtra: true) == .unavailable,
+                  "An unchanged owner extra cannot override a conflicting host identity")
+            check(action(id, current: "", retained: false, single: false, retainedExtra: true) == .manual &&
+                  action(id, retained: false, single: false, hostedButton: false, retainedExtra: true) == .manual &&
+                  action(id, retained: false, single: false, actions: [menu], retainedExtra: true) == .manual &&
+                  action(id, secondary: true, retained: false, single: false, retainedExtra: true) == .manual,
+                  "Still require an exact live host ID, a primary button and the requested action")
             check(action(id, actions: [press]) == .primaryClick, "Retained primary button for \(id)")
             check(action(id, retained: false) == .primaryClick, "New single button with the same ID for \(id)")
             check(action(id, original: "", current: "", retained: false) == .primaryClick,
@@ -190,6 +221,8 @@ enum OriginalAnchorTests {
             check(action(id + ".helper") == .accessibility(press), "Do not extend the mouse exception to helpers")
         }
         check(action(ordinary, retained: false) == .accessibility(press), "Fresh unique ordinary button")
+        check(action(ordinary, retained: false, single: false, retainedExtra: true) == .manual,
+              "A distinct owner extra never authorizes an action on another app's new button")
         check(action(ordinary, original: "", current: "", retained: false) == .manual,
               "Anonymous replacements outside the two exceptions require a manual click")
         check(action(ordinary, original: "", current: "", single: false) == .accessibility(press),
@@ -244,15 +277,17 @@ enum OriginalAnchorTests {
     private static func testDispatch() {
         typealias Target = OriginalTarget<Int>
         let point = CGPoint(x: 425.5, y: 12)
-        let click = Target.primaryClick(point)
+        let click = Target.primaryClick(point, confirm: { true })
         let primary = Target.accessibility(17, press), secondary = Target.accessibility(23, menu)
         func expect(_ target: Target, proceed: Bool = true, axReply: AXError = .success,
                     clickReply: OriginalOpenResult = .sent, _ result: OriginalOpenResult, _ events: [Event],
                     line: UInt = #line) {
             var recorded = [Event]()
-            let actual = target.send(shouldProceed: { proceed }, click: { location in
-                recorded.append(.click(location))
-                return clickReply
+            let actual = target.send(shouldProceed: { proceed }, prepareClick: { location in
+                return {
+                    recorded.append(.click(location))
+                    return clickReply
+                }
             }, perform: { handle, action in
                 recorded.append(.action(handle, action))
                 return axReply
@@ -271,6 +306,21 @@ enum OriginalAnchorTests {
         expect(.manual, .manual, [])
         expect(.unavailable, .unavailable, [])
         expect(.notReady, .notReady, [])
+        expect(.primaryClick(point, confirm: { false }), .unavailable, [])
+        var prepared = false, cancelled = false
+        let interrupted = Target.primaryClick(point, confirm: {
+            precondition(prepared, "Recheck the foreground after the mouse pair is ready")
+            cancelled = true
+            return true
+        })
+        let aborted = interrupted.send(shouldProceed: { !cancelled }, prepareClick: { _ in
+            prepared = true
+            return { preconditionFailure("A click cancelled during the final hit test must never be posted") }
+        }, perform: { _, _ in preconditionFailure("No AX fallback") })
+        check(aborted == .unavailable && prepared && cancelled, "Cancellation during the final hit is terminal")
+        check(click.send(shouldProceed: { true }, prepareClick: { _ in nil },
+                         perform: { _, _ in preconditionFailure("No AX fallback") }) == .manual,
+              "An unavailable event pair leaves the original for a manual click")
         expect(click, clickReply: .notReady, .unavailable, [.click(point)])
         for result in [OriginalOpenResult.sent, .manual, .unavailable] {
             expect(click, clickReply: result, result, [.click(point)])

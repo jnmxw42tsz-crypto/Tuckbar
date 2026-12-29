@@ -82,17 +82,45 @@ final class DockBadges {
         self.onChange = onChange
     }
 
-    nonisolated static func normalize(_ raw: String) -> String? {
-        // A dot, task label, or progress value does not establish unread mail.
-        guard raw.utf16.count <= 32 else { return nil }
-        let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            .folding(options: .widthInsensitive, locale: nil)
-        let plus = value.hasSuffix("+")
-        let digits = plus ? value.dropLast() : value[...]
-        guard (1...9).contains(digits.count), digits.utf8.allSatisfy({ (48...57).contains($0) }),
-              let count = Int(digits), count > 0 else { return nil }
-        if count > 99 { return "99+" }
-        return String(count) + (plus ? "+" : "")
+    nonisolated static func statusText(_ label: AnyObject) -> String? {
+        if let text = label as? String { return text }
+        guard let count = label as? NSNumber, CFGetTypeID(count) != CFBooleanGetTypeID() else { return nil }
+        return count.stringValue
+    }
+
+    private struct Count: Equatable {
+        let number: Int
+        let plus: Bool
+
+        init?(_ raw: String) {
+            // A dot, task label, or progress value does not establish unread mail.
+            guard raw.utf16.count <= 32 else { return nil }
+            let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                .folding(options: .widthInsensitive, locale: nil)
+            plus = value.hasSuffix("+")
+            let digits = plus ? value.dropLast() : value[...]
+            guard (1...9).contains(digits.count), digits.utf8.allSatisfy({ (48...57).contains($0) }),
+                  let count = Int(digits), count > 0 else { return nil }
+            number = count
+        }
+
+        var display: String { number > 99 ? "99+" : String(number) + (plus ? "+" : "") }
+    }
+
+    nonisolated static func normalize(_ raw: String) -> String? { Count(raw)?.display }
+
+    // The same verified menu button can supply its count in either field.
+    // Compare before capping. A clear, dot or unrelated label cannot confirm
+    // a conflicting number, even when both numbers would display as 99+.
+    nonisolated static func weChatCount(title: String?, status: String?) -> String? {
+        guard let status else { return title.flatMap(normalize) }
+        guard let count = Count(status) else { return nil }
+        if let title {
+            guard title.utf16.count <= 32 else { return nil }
+            let text = title.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard text.isEmpty || text == "WeChat" || text == "微信" || Count(text) == count else { return nil }
+        }
+        return count.display
     }
 
     func watch(_ owners: [String: pid_t]) {
@@ -182,12 +210,8 @@ private final class DockReader: @unchecked Sendable {
             let path = url.standardizedFileURL.path
             guard let id = owners[path], found[path] == nil else { return }
             found[path] = tile
-            if let label = attribute(tile, "AXStatusLabel") {
-                if let text = label as? String {
-                    values[id] = DockBadges.normalize(text)
-                } else if let count = label as? NSNumber, CFGetTypeID(count) != CFBooleanGetTypeID() {
-                    values[id] = DockBadges.normalize(count.stringValue)
-                }
+            if let label = attribute(tile, "AXStatusLabel"), let text = DockBadges.statusText(label) {
+                values[id] = DockBadges.normalize(text)
             }
         }
         for tile in tiles.values where active() { inspect(tile) }

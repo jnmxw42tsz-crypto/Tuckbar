@@ -10,9 +10,17 @@ Tuckbar targets macOS 12 Monterey and later. The universal app includes native c
 | --- | --- | --- |
 | macOS 12 through 15 | `classic` | Divider behavior has automated coverage. Desktop checks remain open. |
 | macOS Tahoe 26 | `classic` | Placement and duplicate icons still need desktop checks on 26.3.1 and 26.7. |
-| macOS 27 with the [menu bar interface](../Sources/MenuVisibility.m) | `hosted` | Builds 14–18 selected this mode on Apple silicon running macOS 27.2.1. |
-| macOS 28 or later | `mirror` | Simulated coverage only. Builds 14–18 skip the private interface and native switch recovery. The second row leaves original icons visible. |
+| macOS 27 with the [menu bar interface](../Sources/MenuVisibility.m) | `hosted` | Builds 14–19 selected this mode on Apple silicon running macOS 27.2.1. |
+| macOS 28 or later | `mirror` | Simulated coverage only. Builds 14–19 skip the private interface and native switch recovery. The second row leaves original icons visible. |
 | macOS 27 without that interface | `mirror` | The second row should leave original icons visible. Desktop verification remains open. |
+
+## Tuckbar 1.4.4 build 19
+
+**Organizer and visibility.** Repeated refreshes share one pending iStat read. Multiple meter helpers produce one locked entry. A newly launched app with a partial group stays visible while Tuckbar waits for its remaining buttons. A user pause survives a mode change or renewed permission during the same session. Simulated display changes cover overlapping slots and secondary displays.
+
+**Clicks and notifications.** The controller checks the foreground button before suggesting a manual click. A delayed reply cannot override a later user click. The native switch tests include an app relaunch and a new menu helper while a button is temporarily visible. Generated artwork and labels cover solid and soft-edged dots, explicit clears, conflicting counts and stale digits after a count clears.
+
+**Test scope.** The [controller](../Tests/OrganizerControllerTests.swift) uses simulated apps, menus, permissions and a temporary switch store. The [drawer](../Tests/DrawerBadgeTests.swift) and [organizer](../Tests/IconOrganizerTests.swift) tests run offscreen. Desktop checks for this build remain open, including WARP, Cockpit Tools, live notifications, actual Control Center switches, Intel hardware and multi-display layouts.
 
 ## Tuckbar 1.4.4 build 18
 

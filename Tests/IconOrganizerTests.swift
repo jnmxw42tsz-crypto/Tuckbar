@@ -207,6 +207,7 @@ private extension IconOrganizer {
         update([locked, chat, moved])
         check(drawer.selectedEntry?.id == chat.id, "a later selection wins over an earlier move")
         checkDoubleClick(app, moved: moved, locked: locked, chat: chat, moves: moves)
+        checkRefresh(app, moved: moved, updating: updating, chat: chat, moves: moves)
         update([app, locked])
         layout()
         check(right.numberOfRows == 0 && !drawer.empty.isHidden &&
@@ -265,6 +266,62 @@ private extension IconOrganizer {
         freshCell.subviews.compactMap { $0 as? NSButton }.first!.performClick(nil)
         check(moves().count == beforeClose + 1 && moves().last == "test.0 right",
               "the current move button for the same app remains usable")
+    }
+
+    func checkRefresh(_ app: Entry, moved: Entry, updating: Entry, chat: Entry, moves: () -> [String]) {
+        func check(_ value: Bool, _ message: String) { IconOrganizerTests.check(value, message) }
+        let left = bar.table
+        let renamed = Entry(id: app.id, name: "Different App", icon: app.icon,
+                            inDrawer: false, note: nil, movable: true)
+        let initial = [app, chat]
+        func retainedClick(_ refresh: () -> Void) -> Int {
+            update(initial)
+            let cell = tableView(left, viewFor: left.tableColumns[0], row: 0)!
+            let button = cell.subviews.compactMap { $0 as? NSButton }.first!
+            let before = moves().count
+            refresh()
+            withExtendedLifetime(cell) { button.performClick(nil) }
+            return moves().count - before
+        }
+        check(retainedClick({ update([app]) }) == 1 && moves().last == app.id + " right",
+              "an independent app leaving does not cancel a stable move button")
+        check(retainedClick({ update([renamed, chat]) }) == 0,
+              "a retained button cannot move a renamed replacement")
+        for change in [[chat], [updating, chat], [moved, chat], [app, renamed, chat]] {
+            check(retainedClick({ update(change); update(initial) }) == 0,
+                  "a missing, locked, moved or ambiguous app cannot revive its old button")
+        }
+        check(retainedClick({
+            search.stringValue = chat.id
+            filterChanged()
+            search.stringValue = ""
+            filterChanged()
+        }) == 0, "clearing a filter cannot revive an excluded button")
+
+        let before = moves().count
+        for command in [#selector(NSResponder.insertNewline(_:)), #selector(NSResponder.moveDown(_:))] {
+            // Deliver the command before the field sends its search action.
+            search.stringValue = chat.id
+            check(control(search, textView: NSTextView(), doCommandBy: command) &&
+                  drawer.selectedEntry?.id == chat.id && bar.selectedEntry == nil && moves().count == before,
+                  "Return and Down use the current search text, even before the search action")
+            search.stringValue = ""
+            filterChanged()
+        }
+        update(initial)
+        left.selectRowIndexes([0], byExtendingSelection: false)
+        update([renamed, app, chat])
+        check(bar.selectedEntry == nil && drawer.selectedEntry == nil,
+              "a duplicate identity cannot take over the keyboard selection")
+        left.selectRowIndexes([1], byExtendingSelection: false)
+        update([renamed, chat])
+        check(left.onMove?() == false && moves().count == before,
+              "a locked selection cannot move a different survivor of the ID conflict")
+        update(initial)
+        left.selectRowIndexes([0], byExtendingSelection: false)
+        update([renamed, chat])
+        check(left.onMove?() == false && moves().count == before,
+              "an identity change requires an explicit new selection")
     }
 
     func checkDoubleClick(_ app: Entry, moved: Entry, locked: Entry, chat: Entry, moves: () -> [String]) {

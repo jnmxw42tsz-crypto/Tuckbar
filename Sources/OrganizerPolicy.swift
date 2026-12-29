@@ -8,9 +8,20 @@ enum OrganizerPolicy {
                         pins: MenuBarPins, mode: BarMode, native: Bool, paused: Bool,
                         unavailable: Set<String>) -> [IconOrganizer.Entry] {
         var seen = Set<String>()
-        var items = catalog.filter { item in
-            let id = item.bundleID
-            return (MenuBarPins.canPin(id) || BarPolicy.nativeMeter(id)) && seen.insert(id).inserted
+        var items = catalog.filter { MenuBarPins.canPin($0.bundleID) && seen.insert($0.bundleID).inserted }
+        // Several iStat helpers can publish meters at once. Show one locked
+        // app row, preferring the real status process regardless of scan order.
+        func meterPriority(_ item: MenuItemRef) -> (Int, String) {
+            switch item.bundleID.lowercased() {
+            case "com.bjango.istatmenus.status": return (0, item.bundleID)
+            case "com.bjango.istatmenus": return (1, item.bundleID)
+            default: return (2, item.bundleID)
+            }
+        }
+        if let meter = catalog.filter({ BarPolicy.nativeMeter($0.bundleID) })
+            .min(by: { meterPriority($0) < meterPriority($1) }) {
+            items.append(meter)
+            seen.insert(meter.bundleID)
         }
         // Only visible groups belong in the organizer. A tucked group has
         // neither an independent switch nor a usable second-row button.

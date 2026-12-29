@@ -40,6 +40,16 @@ struct OriginalHost {
 }
 
 enum OriginalAnchor {
+    /// Filtering can retire the old AX handle while its process is still
+    /// running. Only a named, previously unique host slot can be looked up
+    /// again. The live owner, identifier, frames and hits still need to agree.
+    static func acceptsCachedHandle(_ status: AXError, pid: pid_t, expected: pid_t,
+                                    singleHosted: Bool, supplementary: Bool, identifier: String) -> Bool {
+        if status == .success { return pid == expected }
+        return status == .invalidUIElement && (pid == 0 || pid == expected) &&
+            singleHosted && !supplementary && !identifier.isEmpty
+    }
+
     /// Only an explicit absence is evidence that filtering removed the bar.
     /// A timeout, a malformed reply or a partial child list is inconclusive.
     static func allowsMissingOwner(_ status: AXError, id: String, singleHosted: Bool,
@@ -87,15 +97,17 @@ enum OriginalAnchor {
     /// path is for the two app popovers whose first action needs a live anchor.
     static func action(id: String, secondary: Bool, original: String, current: String,
                        retained: Bool, singleHosted: Bool, isHostedButton: Bool,
-                       actions: [String]?) -> OriginalReadiness {
+                       actions: [String]?, retainedExtra: Bool = false) -> OriginalReadiness {
         guard MenuBarPins.canPin(id), compatible(original, current) else { return .unavailable }
         guard let actions else { return .manual }
-        let exact = original == current && (retained || (singleHosted && !original.isEmpty))
         if !secondary, BarPolicy.needsVisibleAnchor(id) {
+            // Launch discovery can retain the owner's AXMenuExtra while
+            // the same slot later exposes a distinct hosted AXButton.
             guard isHostedButton, actions.contains(kAXPressAction),
-                  exact || (singleHosted && original.isEmpty && current.isEmpty) else { return .manual }
+                  original == current, retained || retainedExtra || singleHosted else { return .manual }
             return .primaryClick
         }
+        let exact = original == current && (retained || (singleHosted && !original.isEmpty))
         guard exact, let action = ClassicMenu.action(secondary: secondary, names: actions) else { return .manual }
         return .accessibility(action)
     }
@@ -104,7 +116,7 @@ enum OriginalAnchor {
 /// Resolution has no event-producing callbacks. A dry run discards the
 /// verified handles, and opening always resolves afresh.
 enum OriginalTarget<Handle> {
-    case primaryClick(CGPoint)
+    case primaryClick(CGPoint, confirm: () -> Bool)
     case accessibility(Handle, String)
     case manual, unavailable, notReady
 
@@ -117,12 +129,16 @@ enum OriginalTarget<Handle> {
         }
     }
 
-    func send(shouldProceed: () -> Bool, click: (CGPoint) -> OriginalOpenResult,
+    func send(shouldProceed: () -> Bool, prepareClick: (CGPoint) -> (() -> OriginalOpenResult)?,
               perform: (Handle, String) -> AXError) -> OriginalOpenResult {
         guard shouldProceed() else { return .unavailable }
         switch self {
-        case .primaryClick(let point):
-            let result = click(point)
+        case .primaryClick(let point, let confirm):
+            guard let click = prepareClick(point) else { return .manual }
+            // Access checks and event creation can outlive the first hit.
+            // Recheck the frontmost button and cancellation before mouse-down.
+            guard shouldProceed(), confirm(), shouldProceed() else { return .unavailable }
+            let result = click()
             // Even a failed delivery is terminal once the callback ran.
             return result == .notReady ? .unavailable : result
         case .accessibility(let element, let action):
@@ -271,7 +287,12 @@ extension MenuItems {
     }
 
     private static func currentOriginal(_ item: MenuItemRef) -> Bool {
-        currentOriginalOwner(item) && OriginalControl.owned(item.button, by: item.pid)
+        guard currentOriginalOwner(item) else { return false }
+        var pid: pid_t = 0
+        let status = AXUIElementGetPid(item.button, &pid)
+        return OriginalAnchor.acceptsCachedHandle(status, pid: pid, expected: item.pid,
+                                                 singleHosted: item.singleHosted, supplementary: item.isSupplementary,
+                                                 identifier: item.identifier)
     }
 
     static func canIsolate(_ item: MenuItemRef, allowMissingOwner: Bool = false) -> Bool {
@@ -296,20 +317,21 @@ extension MenuItems {
                              usableFrames: [CGRect], shouldProceed: () -> Bool) -> OriginalOpenResult {
         let target = originalTarget(item, secondary: secondary, hidden: hidden,
                                     usableFrames: usableFrames, shouldProceed: shouldProceed)
-        return target.send(shouldProceed: shouldProceed, click: { point in
+        return target.send(shouldProceed: shouldProceed, prepareClick: { point in
             guard let down = CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown,
                                      mouseCursorPosition: point, mouseButton: .left),
                   let up = CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp,
-                                   mouseCursorPosition: point, mouseButton: .left) else { return .manual }
+                                   mouseCursorPosition: point, mouseButton: .left) else { return nil }
             for event in [down, up] {
                 event.flags = []
                 event.setIntegerValueField(.mouseEventClickState, value: 1)
             }
-            guard currentOriginal(item), shouldProceed() else { return .unavailable }
-            // Always finish a started pair. No cursor warp, move or follow-up AX action.
-            down.post(tap: .cgSessionEventTap)
-            up.post(tap: .cgSessionEventTap)
-            return .sent
+            return {
+                // Always finish a started pair. No cursor warp, move or follow-up AX action.
+                down.post(tap: .cgSessionEventTap)
+                up.post(tap: .cgSessionEventTap)
+                return .sent
+            }
         }, perform: { element, action in
             guard AXUIElementSetMessagingTimeout(element, 0.45) == .success,
                   currentOriginal(item), shouldProceed() else { return .failure }
@@ -331,14 +353,16 @@ extension MenuItems {
               OriginalAnchor.compatible(item.identifier, button.identifier),
               shouldProceed() else { return .unavailable }
 
-        let useExtra = CFEqual(item.button, extra.element) && !CFEqual(item.button, button.element) &&
+        let retainedExtra = CFEqual(item.button, extra.element)
+        let useExtra = retainedExtra && !CFEqual(item.button, button.element) &&
             (secondary || !BarPolicy.needsVisibleAnchor(item.bundleID))
         let target = useExtra ? extra : button
         guard let actions = target.actions() else { return .notReady }
         let decision = OriginalAnchor.action(id: item.bundleID, secondary: secondary, original: item.identifier,
                                              current: target.identifier, retained: CFEqual(item.button, target.element),
                                              singleHosted: item.singleHosted, isHostedButton: target.role == kAXButtonRole,
-                                             actions: actions)
+                                             actions: actions,
+                                             retainedExtra: retainedExtra && item.identifier == extra.identifier)
         guard currentOriginal(item), shouldProceed() else { return .unavailable }
         guard let frame = button.frame, let ownerFrame = extra.frame,
               let point = OriginalAnchor.center(of: host.frame, inside: frame, extra: ownerFrame,
@@ -346,7 +370,12 @@ extension MenuItems {
               verifiedHit(host, extra: extra.element, pid: item.pid, at: point) else { return .notReady }
         guard shouldProceed() else { return .unavailable }
         switch decision {
-        case .primaryClick: return CGPreflightPostEventAccess() ? .primaryClick(point) : .manual
+        case .primaryClick:
+            guard CGPreflightPostEventAccess() else { return .manual }
+            return .primaryClick(point, confirm: {
+                currentOriginal(item) && matchesHit(in: AXUIElementCreateSystemWide(), host: host,
+                                                    extra: extra.element, pid: item.pid, at: point)
+            })
         case .accessibility(let name): return .accessibility(target.element, name)
         case .manual: return .manual
         case .unavailable: return .unavailable
@@ -363,12 +392,15 @@ extension MenuItems {
               AXValueGetValue(fields[1] as! AXValue, .cgRect, &bounds), bounds == host.frame else { return false }
         let root = AXUIElementCreateApplication(pid)
         guard AXUIElementSetMessagingTimeout(root, 0.09) == .success else { return false }
-        for context in [root, AXUIElementCreateSystemWide()] {
-            var hit: AXUIElement?
-            guard AXUIElementCopyElementAtPosition(context, Float(point.x), Float(point.y), &hit) == .success,
-                  let hit, OriginalControl.owned(hit, by: pid),
-                  CFEqual(hit, extra) || CFEqual(hit, host.button) else { return false }
-        }
-        return true
+        return matchesHit(in: root, host: host, extra: extra, pid: pid, at: point) &&
+            matchesHit(in: AXUIElementCreateSystemWide(), host: host, extra: extra, pid: pid, at: point)
+    }
+
+    private static func matchesHit(in context: AXUIElement, host: OriginalHost, extra: AXUIElement,
+                                   pid: pid_t, at point: CGPoint) -> Bool {
+        var hit: AXUIElement?
+        guard AXUIElementCopyElementAtPosition(context, Float(point.x), Float(point.y), &hit) == .success,
+              let hit, OriginalControl.owned(hit, by: pid) else { return false }
+        return CFEqual(hit, extra) || CFEqual(hit, host.button)
     }
 }

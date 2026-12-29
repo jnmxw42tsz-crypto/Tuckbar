@@ -178,6 +178,33 @@ enum NativeSessionTests {
         try! waiting.restore()
         check(flags() == [true, true, false] && !waiting.active, "Returning exact row finishes recovery")
 
+        // Discovery sees one missing app and a manual re-enable of the
+        // other. The user turns that switch off again before recovery reads.
+        do {
+            var recovering = false
+            var recoveryReads = 0
+            let partial = NativeSession(journalURL: journal, read: {
+                if recovering {
+                    recoveryReads += 1
+                    if recoveryReads == 2 { current = fixture([(other, false, [other])]) }
+                }
+                return current
+            }, replace: replace)
+            try! partial.apply([app, helper, other], owners: owners)
+            let before = writes
+            current = fixture([(other, true, [other])])
+            recovering = true
+            do { try partial.apply([other], owners: [:]); fatalError("Missing owner must block acquisition") }
+            catch {
+                check(error as? NativeSession.Error == .unresolvedRecovery && writes == before && flags() == [false],
+                      "Partial recovery must respect a manual change already seen during planning")
+            }
+            current = fixture([(app, false, [app, helper]), (other, false, [other]), (manual, false, [manual])])
+            try! partial.restore()
+            check(flags() == [true, false, false] && !partial.active,
+                  "Only the previously missing group belongs to the remaining recovery record")
+        }
+
         // A compare failure before the write cannot give Tuckbar ownership
         // of an externally disabled row.
         current = fixture(all)
@@ -267,6 +294,8 @@ enum NativeSessionTests {
             try! session.apply(desired, owners: owners)
             check(writes == [[false, false, false, false]], "Only eligible enabled switches claimed")
             check(session.canRevealOnly(other) && session.canRevealOnly(child), "Exact singleton and helper are eligible")
+            check(session.singleOwner(for: child) == host && session.singleOwner(for: app) == nil,
+                  "Only a singleton has an exact switch owner")
             let count = reads
             for id in [app, helper, host, manual, other.uppercased(), "unknown"] {
                 check(!session.canRevealOnly(id) && !(try! session.revealOnly(id)), "Reject grouped or unclaimed item \(id)")
@@ -281,6 +310,8 @@ enum NativeSessionTests {
             check(writes.count == 3 && flags(current) == [false, false, false, false],
                   "A deliberate reveal can be tucked again without reopening other apps")
             check(try! session.revealOnly(child), "Exact helper-only switch can be opened")
+            check(session.singleOwner(for: child) == host && !session.canRevealOnly(child),
+                  "A temporary release keeps the exact enclosing owner without authorizing a second reveal")
             check(flags(current) == [false, false, true, false] && committed() == [app, other],
                   "A helper click releases its own enclosing switch alone")
             try! session.restore()

@@ -11,8 +11,8 @@ final class UserDefaults {
 }
 
 struct NSScreen {
-    static let screens = [NSScreen()]
-    let frame = CGRect(x: 0, y: 0, width: 1440, height: 900)
+    static var screens = [NSScreen()]
+    var frame = CGRect(x: 0, y: 0, width: 1440, height: 900)
 }
 
 struct NSWorkspace {
@@ -97,6 +97,7 @@ struct MenuItemRef {
     let pid: pid_t
     let frame: CGRect
     var token: Int = 0
+    var identifier = ""
     var visibleInExtrasBar: Bool?
     var bundleID: String { "fixture.\(pid)" }
     var classic: MenuItemRef? { self }
@@ -511,6 +512,65 @@ enum ClassicSessionTests {
         scan([hidden], suffix)
         precondition(bar.placement == .unverified && system.divider == nil && row.isEmpty,
                      "Restore the divider if the displaced sibling disappears from the owner")
+
+        for reported in [false, nil] as [Bool?] {
+            bar.start(pins: MenuBarPins())
+            scan([b, a], [sibling, left] + suffix)
+            let shifted = MenuItemRef(pid: 1, frame: sibling)
+            let unplaced = MenuItemRef(pid: 1, frame: .zero, token: 1, visibleInExtrasBar: reported)
+            for _ in 0..<5 where system.divider?.length == 14 {
+                scan([unplaced, shifted], [sibling, line] + suffix)
+                precondition(row.isEmpty, "An occupied original slot vetoes a frameless duplicate")
+            }
+            scan([hidden, unplaced], suffix)
+            if reported == false {
+                precondition(bar.placement == .verified && row == [1, 0] && bar.foldedCount == 2,
+                             "Keep the displaced sibling when the owner confirms it is out of view")
+            } else {
+                precondition(bar.placement == .unverified && system.divider == nil && row.isEmpty,
+                             "An unverified displaced sibling cannot be stranded behind a divider")
+            }
+        }
+
+        let right = MenuItemRef(pid: 2, frame: suffix[0], token: 2)
+        let lostRight = MenuItemRef(pid: 2, frame: slot(-2020), token: 2, visibleInExtrasBar: false)
+        let overlapping = MenuItemRef(pid: 3, frame: right.frame, token: 3)
+        let shiftedRight = MenuItemRef(pid: 2, frame: right.frame.offsetBy(dx: 15, dy: 0), token: 2)
+        let unmatched = MenuItemRef(pid: 2, frame: slot(1200), token: 2)
+        let separate = MenuItemRef(pid: 3, frame: slot(1200), token: 3)
+        for replacements in [[lostRight], [right, overlapping], [shiftedRight, overlapping], [unmatched]] {
+            bar.start(pins: MenuBarPins())
+            scan([a, right], [left] + suffix)
+            for _ in 0..<5 where system.divider?.length == 14 { scan([a, right], [left, line] + suffix) }
+            scan([hidden, right], suffix)
+            precondition(bar.placement == .verified && row == [0])
+            scan([hidden, right, separate], [separate.frame] + suffix)
+            precondition(bar.placement == .verified && row == [0], "A separate right-hand slot is safe")
+            scan([hidden] + replacements, suffix)
+            precondition(bar.placement == .unverified && system.divider == nil && row.isEmpty,
+                         "An absent or disputed right-hand owner cannot be replaced by its old rectangle")
+        }
+
+        request()
+        var reassigned = hidden
+        reassigned.identifier = "replacement"
+        scan([reassigned], suffix)
+        precondition(system.divider == nil && row.isEmpty && bar.foldedCount == 0,
+                     "A stable AX handle with a changed identifier is a different button")
+
+        for (x, y) in [(-1440, 0), (1440, 0), (0, 900), (0, -900)] {
+            let second = NSScreen(frame: CGRect(x: x, y: y, width: 1440, height: 900))
+            NSScreen.screens = [NSScreen(), second]
+            let remote = MenuItemRef(pid: 1, frame: left.offsetBy(dx: CGFloat(x), dy: -CGFloat(y)))
+            bar.start(pins: MenuBarPins())
+            scan([remote, parked], [remote.frame] + suffix)
+            precondition(row == [3], "Only confirmed overflow belongs in the row across displays")
+            request()
+            scan([remote], [remote.frame] + suffix)
+            precondition(bar.placement == .unverified && system.divider == nil && row.isEmpty,
+                         "A target on a different menu bar is not hidden")
+        }
+        NSScreen.screens = [NSScreen()]
 
         bar.start(pins: MenuBarPins())
         scan([a], [left] + suffix)

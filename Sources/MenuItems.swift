@@ -60,18 +60,22 @@ enum DirectPressResult {
                         role: String?, identifier: AnyObject, subrole: String?, enabled: AnyObject) -> Bool {
         guard role == kAXMenuBarItemRole || (!system && !fromHit && role == kAXButtonRole),
               !fromHit || subrole == "AXMenuExtra",
-              ClassicMenu.optionalField(identifier, as: String.self),
               ClassicMenu.optionalField(enabled, as: Bool.self), enabled as? Bool != false else { return false }
-        let current = (identifier as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return current == (system ? item.bundleID : item.identifier)
+        return item.matchesIdentifier(identifier, system: system)
     }
 }
 
-protocol DirectPressTarget: BarMember {
-    var identifier: String { get }
-}
+protocol DirectPressTarget: BarMember {}
 
 extension DirectPressTarget {
+    // Use the same identity checks for clicks, badge numbers and artwork.
+    // A timed-out AX read is different from a button with no identifier.
+    func matchesIdentifier(_ raw: AnyObject, system: Bool = false) -> Bool {
+        guard ClassicMenu.optionalField(raw, as: String.self) else { return false }
+        let current = (raw as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return current == (system ? bundleID : identifier)
+    }
+
     func replacement(in candidates: [Self]) -> Self? {
         // A reappearing handle can have a changed ID while a sibling
         // inherits the old one. Neither is a safe retry target.
@@ -79,7 +83,11 @@ extension DirectPressTarget {
         let matches = candidates.filter {
             $0.pid == pid && $0.bundleID == bundleID && $0.identifier == identifier
         }
-        return matches.count == 1 ? matches[0] : nil
+        // The same replacement handle may have changed identity while
+        // reading the host. Counting only matches would miss its other ID.
+        guard let match = matches.first, matches.count == 1,
+              candidates.filter({ match.sameElement(as: $0) }).count == 1 else { return nil }
+        return match
     }
 }
 
@@ -297,18 +305,17 @@ enum MenuItems {
     // the title and the identity in the same call when reading a count.
     private static func statusFields(_ item: MenuItemRef, includeTitle: Bool) -> [AnyObject]? {
         var keys = [kAXRoleAttribute, kAXSubroleAttribute, kAXIdentifierAttribute]
-        if includeTitle { keys.append(kAXTitleAttribute) }
+        if includeTitle { keys += [kAXTitleAttribute, "AXStatusLabel"] }
         var pid: pid_t = 0
         guard AXIsProcessTrusted(), AXUIElementGetPid(item.button, &pid) == .success,
-              pid == item.pid, candidate(pid)?.bundleIdentifier == item.bundleID,
-              item.classic?.isCurrent(pid: pid, id: item.bundleID) != false,
+              pid == item.pid, let app = candidate(pid), app.bundleIdentifier == item.bundleID,
+              item.classic?.isCurrent(pid: pid, id: item.bundleID) ?? (item.originalOwner?.isEqual(app) == true),
               let fields = read(item.button, keys, timeout: includeTitle ? 0.09 : 0.075),
               let role = fields[0] as? String, role == kAXButtonRole || role == kAXMenuBarItemRole,
               item.classic == nil || (ClassicMenu.optionalField(fields[1], as: String.self) &&
-                  ClassicMenu.optionalField(fields[2], as: String.self) &&
                   ClassicMenu.accepts(role: role, subrole: fields[1] as? String)),
               !item.fromHit || (role == kAXMenuBarItemRole && fields[1] as? String == "AXMenuExtra"),
-              ((fields[2] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "") == item.identifier
+              item.matchesIdentifier(fields[2])
         else { return nil }
         return fields
     }
@@ -318,9 +325,11 @@ enum MenuItems {
     }
 
     static func weChatBadge(_ item: MenuItemRef) -> String? {
-        guard item.bundleID == BadgeState.weChat, let title = statusFields(item, includeTitle: true)?.last as? String
-        else { return nil }
-        return DockBadges.normalize(title)
+        guard item.bundleID == BadgeState.weChat, let fields = statusFields(item, includeTitle: true),
+              ClassicMenu.optionalField(fields[3], as: String.self) else { return nil }
+        let status = DockBadges.statusText(fields[4])
+        guard status != nil || ClassicMenu.optionalField(fields[4], as: String.self) else { return nil }
+        return DockBadges.weChatCount(title: fields[3] as? String, status: status)
     }
 
     private static func candidate(_ pid: pid_t) -> NSRunningApplication? {
@@ -875,7 +884,8 @@ extension MenuItems {
 
     /// Read only the requested app's button and host membership. Never
     /// rebuild the catalog or treat an inactive duplicate as a real slot.
-    static func temporaryFrames(for item: MenuItemRef, keepingHidden hidden: Set<String>) -> [CGRect] {
+    static func temporaryFrames(for item: MenuItemRef, keepingHidden hidden: Set<String>,
+                                requireFrontmost: Bool = false) -> [CGRect] {
         guard !hidden.contains(item.bundleID) else { return [] }
         let windows = bars(reuseSnapshot: false)
         guard membership(in: windows, of: item, hidden: hidden) == .eligible else { return [] }
@@ -895,6 +905,21 @@ extension MenuItems {
                   OriginalAnchor.compatible(item.identifier, control.identifier),
                   OriginalAnchor.confirmsSlot(entry.frame, button: control.frame)
             else { continue }
+            if requireFrontmost {
+                // A timed-out resolution can leave an apparently valid slot
+                // underneath a different window. Require the current hit too.
+                var hit: AXUIElement?
+                guard let point = OriginalAnchor.hitPoint(in: entry.frame),
+                      AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(point.x),
+                                                       Float(point.y), &hit) == .success,
+                      let hit, OriginalControl.owned(hit, by: item.pid) else { continue }
+                if !CFEqual(hit, button) {
+                    guard let extra = extraAt(entry.frame, pid: item.pid), CFEqual(hit, extra),
+                          let live = OriginalControl(extra, pid: item.pid, extra: true), !live.hidden,
+                          OriginalAnchor.compatible(item.identifier, live.identifier),
+                          OriginalAnchor.compatible(control.identifier, live.identifier) else { continue }
+                }
+            }
             result.append(entry.frame)
         }
         return currentOriginalOwner(item) ? distinctFrames(result) : []

@@ -38,6 +38,10 @@ enum DirectPressTests {
                   "A changed original handle must not redirect a stale press to its sibling")
         }
         check(original.replacement(in: [fresh, Button(4)]) == nil, "Ambiguous identifier")
+        let changed = Button(fresh.handle, id: "other")
+        check(original.replacement(in: [fresh, changed]) == nil &&
+              original.replacement(in: [changed, fresh]) == nil,
+              "A replacement handle with conflicting identities is not a unique button")
         check(original.replacement(in: [Button(2, pid: 8)]) == nil, "Owner restarted")
         check(original.replacement(in: [Button(2, owner: "different.app")]) == nil, "PID recycled")
         check(original.replacement(in: [sibling]) == nil, "Different control at the same position")
@@ -55,6 +59,13 @@ enum DirectPressTests {
         check(!matches(original, identifier: NSNull()) && !matches(blank), "Identity appeared or disappeared")
         check(!matches(original, identifier: "other" as NSString), "Same handle acquired another identifier")
         check(!matches(blank, identifier: NSNumber(value: 7)), "A malformed identifier is never blank")
+        for var error in [AXError.cannotComplete, .invalidUIElement, .failure, .attributeUnsupported, .noValue] {
+            let raw = AXValueCreate(.axError, &error)!
+            let absent = error == .noValue || error == .attributeUnsupported
+            check(blank.matchesIdentifier(raw) == absent && matches(blank, identifier: raw) == absent,
+                  "A status or action may use a missing identifier only when the read was conclusive")
+            check(!original.matchesIdentifier(raw), "A named status button must still provide its identifier")
+        }
         check(!matches(original, enabled: NSNumber(value: false)), "A disabled control cannot be pressed")
         check(!matches(original, enabled: "yes" as NSString), "Reject a malformed enabled flag")
         check(!matches(original, role: nil) && !matches(original, role: kAXWindowRole), "Unexpected role")

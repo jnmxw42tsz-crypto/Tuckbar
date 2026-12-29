@@ -43,6 +43,7 @@ final class ClassicBar: NSObject {
         let parked: [MenuItemRef]
         let displaced: [MenuItemRef]
         let inventory: [MenuItemRef]
+        let rightOwners: [MenuItemRef]
         let edge: CGFloat
         let tray: CGRect
         let right: [CGRect]
@@ -256,11 +257,15 @@ final class ClassicBar: NSObject {
         return CGRect(x: rect.minX, y: top - rect.maxY, width: rect.width, height: rect.height)
     }
 
-    /// Match the original AX handle and owner, never an icon's ordinal,
-    /// label, approximate position or an unverified identifier replacement.
+    /// A retained AX handle can be reused for a different button. Require
+    /// the identifier and owner to agree across both settled readings.
+    private func sameButton(_ first: MenuItemRef, _ second: MenuItemRef) -> Bool {
+        first.bundleID == second.bundleID && first.identifier == second.identifier && first.sameElement(as: second)
+    }
+
     private func current(_ previous: [MenuItemRef], in items: [MenuItemRef]) -> [MenuItemRef] {
         previous.compactMap { old in
-            let found = items.filter { old.bundleID == $0.bundleID && old.sameElement(as: $0) }
+            let found = items.filter { sameButton(old, $0) }
             guard found.count == 1, let item = found.first,
                   item.classic?.isCurrent(pid: item.pid, id: item.bundleID) == true else { return nil }
             return item
@@ -289,7 +294,8 @@ final class ClassicBar: NSObject {
             schedule(after: delay)
         }
         guard allowDivider else { placement = .mirror; row = candidates; return }
-        guard let screen = NSScreen.screens.first else {
+        let screens = NSScreen.screens
+        guard let screen = screens.first else {
             releaseDivider(remove: true)
             placement = .unavailable
             parkedCount = 0
@@ -297,9 +303,13 @@ final class ClassicBar: NSObject {
             return
         }
         let bounds = CGRect(origin: .zero, size: screen.frame.size)
+        let others = screens.dropFirst().map {
+            CGRect(x: $0.frame.minX, y: screen.frame.maxY - $0.frame.maxY,
+                   width: $0.frame.width, height: $0.frame.height)
+        }
         let trayFrame = frame(tray, top: screen.frame.maxY)
         let layout = ClassicLayout(screen: bounds, tray: trayFrame ?? .zero, items: candidates.map(\.frame),
-                                   protected: snapshot.blocked + pinned, windows: windows)
+                                   protected: snapshot.blocked + pinned, windows: windows, otherScreens: others)
         let usableBar = trayFrame.map(layout.hasVisibleSlot(at:)) ?? false
         // On the narrow bar, rule out every unidentified slot before
         // treating a missing position as overflow. Once expanded, keep
@@ -315,10 +325,10 @@ final class ClassicBar: NSObject {
             if let before = witnessed.first(where: { $0.item.sameElement(as: item) }),
                !usableBar || before.remains(in: layout) { return false }
             guard item.frame.isEmpty else { return true }
-            guard usableBar || originalOverflow.contains(where: { $0.sameElement(as: item) }) else { return false }
+            guard usableBar || originalOverflow.contains(where: { sameButton($0, item) }) else { return false }
             if reportedVisible == false || accountedFor { return true }
             return fold?.parked.contains {
-                $0.sameElement(as: item) && $0.classic?.visibleInExtrasBar == nil
+                sameButton($0, item) && $0.classic?.visibleInExtrasBar == nil
             } == true
         }
         // Even the slim separator may displace a button on a crowded bar.
@@ -337,7 +347,7 @@ final class ClassicBar: NSObject {
         parkedCount = row.count
         if fold == nil { matchedCount = visible.count }
         guard !candidates.isEmpty, !incomplete, usableBar, let trayRect = trayFrame,
-              let width = ClassicLayout.length(for: NSScreen.screens.map({ $0.frame.width })) else {
+              let width = ClassicLayout.length(for: screens.map({ $0.frame.width })) else {
             let reason: Placement = incomplete ? .incomplete : candidates.isEmpty ? .empty : .unavailable
             if fold != nil { fallBack(reason) }
             else { releaseDivider(remove: true); placement = reason }
@@ -350,11 +360,14 @@ final class ClassicBar: NSObject {
         if let fold {
             let targets = current(fold.targets, in: candidates)
             let displaced = current(fold.displaced, in: parked)
+            let rightOwners = current(fold.rightOwners, in: candidates)
+            let shift = trayRect.minX - fold.tray.minX
+            let edge = fold.edge + shift
             // A running app can add an extra without a workspace launch.
             // Survey the narrow bar again before claiming or stranding it.
             let unaccounted = candidates.contains { item in
-                !fold.inventory.contains { $0.bundleID == item.bundleID && $0.sameElement(as: item) } &&
-                    !layout.isOnRight(item.frame, of: fold.edge + trayRect.minX - fold.tray.minX)
+                !fold.inventory.contains { sameButton($0, item) } &&
+                    !layout.isOnRight(item.frame, of: edge)
             }
             if unaccounted {
                 // Avoid an endless loop if the owner recreates its button
@@ -369,21 +382,42 @@ final class ClassicBar: NSObject {
                 delay = 0.45
                 return
             }
+            func confirmedRightOwner(_ previous: MenuItemRef, _ owner: MenuItemRef) -> Bool {
+                guard owner.classic?.visibleInExtrasBar != false else { return false }
+                if visible.contains(where: { sameButton(candidates[$0], owner) }) {
+                    return layout.isOnRight(owner.frame, of: edge)
+                }
+                // An AX position can lag behind the physical slot. Accept
+                // a horizontal shift only while the original slot remains
+                // visible and this exact button is still its sole occupant.
+                let dx = previous.frame.midX < fold.tray.midX ? shift : 0
+                let expected = previous.frame.offsetBy(dx: dx, dy: 0)
+                guard owner.frame.size == expected.size, owner.frame.minY == expected.minY,
+                      !owner.frame.intersection(expected).isEmpty, layout.isOnRight(expected, of: edge) else {
+                    return false
+                }
+                let occupied = layout.rightSlots(after: edge).filter { !$0.intersection(owner.frame).isEmpty }
+                guard occupied.count == 1, let slot = occupied.first, !slot.intersection(expected).isEmpty,
+                      slot.intersection(trayRect).isEmpty,
+                      layout.protected.allSatisfy({ slot.intersection($0).isEmpty }) else { return false }
+                return !candidates.contains { !sameButton($0, owner) && !slot.intersection($0.frame).isEmpty }
+            }
             // A target can move to a right-hand slot that another button
             // also claims. A unique owner is not required to reject the fold.
             guard let wide = frame(divider, top: screen.frame.maxY), wide.width > 100,
                   targets.count == fold.targets.count,
                   displaced.count == fold.displaced.count,
+                  rightOwners.count == fold.rightOwners.count,
+                  zip(fold.rightOwners, rightOwners).allSatisfy(confirmedRightOwner),
                   targets.allSatisfy({
-                      $0.classic?.visibleInExtrasBar != true && !layout.hasVisibleSlot(at: $0.frame)
+                      $0.classic?.visibleInExtrasBar != true && !layout.onAnotherScreen($0.frame) &&
+                          !layout.hasVisibleSlot(at: $0.frame)
                   }) else { fallBack(.unverified); return }
 
             // On some hosts the proxy adopts the wide length but keeps the
             // old slim origin. A right edge beyond the display is impossible.
             // Re-anchor only that case, using the measured pre-fold edge plus
             // any change in tray width. Independent slot checks still apply.
-            let shift = trayRect.minX - fold.tray.minX
-            let edge = fold.edge + shift
             let expanded = wide.maxX > bounds.maxX + 1
                 ? CGRect(x: edge - wide.width, y: wide.minY, width: wide.width, height: wide.height)
                 : wide
@@ -454,9 +488,8 @@ final class ClassicBar: NSObject {
         placement = .checking
         // Require two matching settled reads and at least one second of
         // layout time after launch. Check the real slot order on both reads.
-        guard group.count == proposal.count, zip(group, proposal).allSatisfy({
-            $0.sameElement(as: $1)
-        }), ProcessInfo.processInfo.systemUptime - startTime >= 1 else {
+        guard group.count == proposal.count, zip(group, proposal).allSatisfy(sameButton),
+              ProcessInfo.processInfo.systemUptime - startTime >= 1 else {
             proposal = group
             delay = 0.55
             return
@@ -468,10 +501,14 @@ final class ClassicBar: NSObject {
         let occupied = witnessed.filter {
             $0.item.frame.maxX <= line.maxX + 1 && $0.remains(in: layout)
         }
-        let displaced = current(occupied.map(\.item), in: outside).filter {
-            !$0.frame.isEmpty && $0.classic?.visibleInExtrasBar != true
-        }
+        // Include buttons that lost their frame. The wide scan must confirm
+        // their overflow too, or the divider must be removed.
+        let displaced = current(occupied.map(\.item), in: outside)
+        // A new occupant can take the exact slot of a right-hand app. Keep
+        // the known owners as well as the independent physical slot checks.
+        let rightOwners = visible.filter { !indices.contains($0) }.map { candidates[$0] }
         fold = Fold(targets: group, parked: parked, displaced: displaced, inventory: candidates,
+                    rightOwners: rightOwners,
                     edge: line.maxX, tray: trayRect,
                     right: layout.rightSlots(after: line.maxX), protectedCount: layout.visibleProtectedCount)
         proposal = []

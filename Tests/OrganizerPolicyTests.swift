@@ -90,6 +90,19 @@ enum OrganizerPolicyTests {
             precondition(fixed.map(\.id) == [group.bundleID, meter.bundleID])
             precondition(fixed.allSatisfy { !$0.inDrawer && !$0.movable && $0.note != nil })
         }
+        let mainMeter = MenuItemRef("com.bjango.istatmenus", "iStat Menus")
+        let helperMeter = MenuItemRef("com.bjango.istatmenus.helper", "iStat Menus Helper")
+        for catalog in [[meter, mainMeter, helperMeter], [helperMeter, mainMeter, meter], [mainMeter, meter]] {
+            let rows = entries(catalog + [first], drawer: [first.bundleID])
+            guard rows.filter({ BarPolicy.nativeMeter($0.id) }).map(\.id) == [meter.bundleID],
+                  rows.count == 2, rows.filter(\.inDrawer).map(\.id) == [first.bundleID] else {
+                print("FAIL: iStat main and helper processes produced multiple locked rows")
+                exit(1)
+            }
+        }
+        let fallback = entries([helperMeter, mainMeter], paused: true)
+        precondition(fallback.count == 1 && fallback[0].id == mainMeter.bundleID &&
+                     !fallback[0].movable && !fallback[0].inDrawer)
         precondition(entries([], drawer: [first.bundleID], pins: [copy.bundleID]).isEmpty)
         let nameless = MenuItemRef("test.empty", " \n ")
         precondition(entries([nameless]).first?.name == nameless.bundleID)

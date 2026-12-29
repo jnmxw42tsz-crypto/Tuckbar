@@ -28,7 +28,7 @@ Requires macOS 12 Monterey or later. Download **one** ZIP. The release includes 
 
 Right-click the three-dot tray and select **Organize Icons…**. Moving an app moves all its buttons. Tuckbar remembers your choices. Locks explain why some items, including live meters like iStat Menus, stay in the menu bar.
 
-The organizer automatically checks for iStat Menus when it starts or restarts. If the readings are back in the menu bar but the row is still missing, press **⌘R**.
+iStat Menus has one locked entry for all its meters. Each reading stays in the menu bar. The organizer checks when iStat starts or restarts. If the readings are back but the entry is missing, press **⌘R**.
 
 | Action | In the organizer |
 | --- | --- |
@@ -38,7 +38,7 @@ The organizer automatically checks for iStat Menus when it starts or restarts. I
 | Find an app | **⌘F**, then type a name or bundle ID. **Return** or **↓** selects a result. |
 | Refresh or close | **⌘R** refreshes. **Esc** clears the search, then closes. **⌘W** closes directly. |
 
-For a quick exception, right-click the tray and check an app under **Keep in Menu Bar**. Its unread count leaves the tray total. **Show All Items** pauses hiding. **Resume Hiding** applies any edits made while paused.
+For a quick exception, right-click the tray and check an app under **Keep in Menu Bar**. Its unread count leaves the tray total. **Show All Items** pauses hiding for this session, even if you change hiding modes or renew access. Choose **Resume Hiding** to apply your changes.
 
 ## Use the second row
 
@@ -74,7 +74,7 @@ This feature is experimental. Select only `group.com.apple.controlcenter.plist` 
 - **Missing tray.** Reopen Tuckbar and choose **Try Again** if prompted. Hiding waits for a usable tray button.
 - **Need a hidden Control Center group?** Right-click the tray, choose **Show All Items** and use the original group button in the menu bar. Choose **Resume Hiding** when done.
 - **Missing app icon.** Choose **Show All Items**. Check the app’s icon setting and **System Settings → Menu Bar → Allow in the Menu Bar** where available. Choose **Resume Hiding** to rescan.
-- **A menu won’t open.** Reopen the row after an app restarts or its button changes. Tuckbar avoids repeating a click when the result is uncertain.
+- **A menu won’t open.** Move any window covering the menu bar out of the way. Reopen the row after an app restarts or its button changes. Tuckbar avoids repeating a click when the result is uncertain.
 - **Intel or Rosetta warning.** Use the universal ZIP on Intel. On Apple silicon, select Tuckbar in Finder, press **⌘I** and clear **Open using Rosetta** if checked. See [Apple’s Rosetta guide](https://support.apple.com/en-us/102527).
 
 Some popovers, including WARP and Cockpit Tools, need their original button. In hosted mode, **Option-click** the icon or press **Option-Return** or **Option-Space**, then click the original if needed. This works for a single running app instance with one verified button and enough room, excluding system controls. The icon returns to the row after about 12 idle seconds or 30 seconds after a click.
@@ -83,7 +83,9 @@ Some popovers, including WARP and Cockpit Tools, need their original button. In 
 
 **Prefer Live Icons** is on by default. Tuckbar requests button images while the row is open and discards them on close. A static symbol or app icon fills in when needed. Small teal numbers distinguish buttons from the same app.
 
-The tray counts each [supported messaging app](../Sources/BadgeTotal.swift) in the row once, up to `99+`. WeChat uses its menu button or Dock badge. After a positive Dock count, the Dock takes priority until WeChat restarts. Dots alone add zero. ChatGPT and Codex blue dots and WeChat red dots can appear on icons. ChatGPT and Codex are excluded from the total.
+The tray counts each [supported messaging app](../Sources/BadgeTotal.swift) in the row once, up to `99+`. WeChat can supply a number in its menu button’s title or status label. Tuckbar skips conflicting readings. After a positive Dock count, the Dock takes priority until WeChat restarts.
+
+ChatGPT and Codex blue dots and WeChat red dots can appear when the app supplies the image or label. Dots alone add zero. ChatGPT and Codex are excluded from the total.
 
 Accessibility lets Tuckbar identify buttons, read available labels, images and counts, and request menu actions. Tuckbar observes mouse presses and releases to dismiss the row, return temporary icons and handle the clock. Divider checks use window levels and bounds. All processing stays on your Mac. Tuckbar takes no screenshots, makes no recordings and uploads no data. Screen Recording access is unnecessary.
 

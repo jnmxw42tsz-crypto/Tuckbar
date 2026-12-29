@@ -51,10 +51,11 @@ private final class TBMenuVisibility {
 private final class NativeSwitchAccess {
     struct AccessError: Error { let guaranteesNoWrite: Bool }
     init(defaults: UserDefaults) { fatalError("Expected an injected session") }
-    var hasBookmark: Bool { fatalError() }
+    let hasBookmark: Bool
+    init(granted: Bool) { hasBookmark = granted }
     func read() throws -> Data { fatalError() }
     func replace(_ old: Data, with new: Data) throws { fatalError() }
-    func request(completion: @escaping (Bool) -> Void) { fatalError() }
+    func request(completion: @escaping (Bool) -> Void) { completion(hasBookmark) }
 }
 
 private struct NSRunningApplication {
@@ -156,8 +157,9 @@ private final class ClassicBar {
 private final class BarChanges {
     static var starts = 0
     init(onChange: @escaping () -> Void, onPoll: @escaping () -> Void) {}
-    func start() { Self.starts += 1 }
-    func stop() {}
+    private(set) var sampling = false
+    func start() { Self.starts += 1; sampling = true }
+    func stop() { sampling = false }
 }
 
 private final class Drawer {
@@ -268,6 +270,7 @@ private enum MenuAccess {
     static let pressTimeout: TimeInterval = 2
     static var visible = [MenuItemRef]()
     static var scans = 0
+    static var slotOverride: [pid_t: Int]?
     @MainActor static var beforeReply: (() -> Void)?
     @MainActor static func read<T>(_ operation: @escaping () -> T, then completion: @escaping @MainActor (T) -> Void) {
         let result = operation()
@@ -282,7 +285,8 @@ private enum MenuAccess {
     }
     static func inventory() -> BarInventory<MenuItemRef> {
         scans += 1
-        return BarInventory(items: visible, slots: Dictionary(grouping: visible, by: \.pid).mapValues(\.count), live: true)
+        let slots = slotOverride ?? Dictionary(grouping: visible, by: \.pid).mapValues(\.count)
+        return BarInventory(items: visible, slots: slots, live: true)
     }
     static func snapshot() -> BarSnapshot { BarSnapshot(inventory: inventory()) }
 }
@@ -328,7 +332,11 @@ private enum MenuItems {
     static func hitTestableSystemIDs(_ items: [MenuItemRef]) -> Set<String> {
         systemVisible.intersection(items.map(\.bundleID))
     }
-    static func clockHit(at point: CGPoint) -> Bool { fatalError() }
+    static var clockTarget: CGPoint?
+    static func clockHit(at point: CGPoint) -> Bool {
+        precondition(clockTarget != nil, "Unexpected clock lookup")
+        return clockTarget == point
+    }
     static var conflict = false
     static func temporaryConflict(for item: MenuItemRef, keepingHidden hidden: Set<String>) -> Bool { conflict }
 
@@ -336,6 +344,7 @@ private enum MenuItems {
     static var isolated: MenuItemRef?
     static var actions: [(String, Bool, Set<String>)] = []
     static var replies = [OriginalOpenResult]()
+    static var lostFinalSlot = false
     static var resolutions = 0
     static var preflight = [OriginalIsolation]()
     static var inspections = 0
@@ -345,9 +354,10 @@ private enum MenuItems {
               isolated?.sameElement(as: item) == true else { return .unavailable }
         return preflight.isEmpty ? .eligible : preflight.removeFirst()
     }
-    static func temporaryFrames(for item: MenuItemRef, keepingHidden hidden: Set<String>) -> [CGRect] {
+    static func temporaryFrames(for item: MenuItemRef, keepingHidden hidden: Set<String>,
+                                requireFrontmost: Bool = false) -> [CGRect] {
         precondition(isolated?.sameElement(as: item) == true && !hidden.contains(item.bundleID))
-        return [frame]
+        return lostFinalSlot && requireFrontmost && replies.isEmpty ? [] : [frame]
     }
     static func openOriginal(_ item: MenuItemRef, secondary: Bool, keepingHidden hidden: Set<String>,
                              usableFrames: [CGRect], shouldProceed: () -> Bool) -> OriginalOpenResult {
@@ -409,6 +419,11 @@ private extension AppController {
             precondition(reads.count == 1)
             reads.removeFirst()()
         }
+        func runPendingReads() {
+            let batch = reads
+            reads.removeAll()
+            for read in batch { read() }
+        }
     }
 }
 
@@ -469,6 +484,7 @@ private enum OrganizerControllerTests {
         defer { free(physical) }
         let root = URL(fileURLWithPath: String(cString: physical), isDirectory: true)
         AppController.testOverview(defaults: defaults, root: root)
+        AppController.testVoluntaryPause(defaults: defaults, root: root)
         try AppController.testOrganizer(defaults: defaults, root: root)
         try AppController.testSharedSwitch(defaults: defaults, root: root)
         AppController.testHostedAndMirror(defaults: defaults)
@@ -741,6 +757,71 @@ private extension AppController {
         lost.status.button = NSStatusItem.Button()
         lost.checkPermission()
         cancelScan(lost)
+        // The host can report a missing tray for one poll while a
+        // selection commits, or replace a display during an action.
+        let host = NSRunningApplication("com.apple.MenuBarAgent", 716002)
+        NSRunningApplication.running = [owner, host]
+        func filtered() -> AppController {
+            let controller = makeController()
+            controller.lastHost = host.processIdentifier
+            controller.catalog = [item]
+            controller.applySelection()
+            DispatchQueue.main.nextRead()
+            precondition(controller.visibility.isFiltering && controller.phase == .ready)
+            return controller
+        }
+        var failures = 0
+        let duringAction = filtered()
+        duringAction.transition(to: .opening)
+        duringAction.layoutChanged()
+        duringAction.finishDirectPress()
+        if !duringAction.refreshNeeded || duringAction.rescan == nil {
+            print("FAIL: a display change during a direct press was forgotten")
+            failures += 1
+        }
+        duringAction.applicationWillTerminate(quit)
+
+        let reload = filtered()
+        reload.status.button = nil
+        reload.checkPermission()
+        reload.applySelection()
+        if !reload.visibility.isFiltering || reload.phase != .ready {
+            print("FAIL: an in-flight refresh exposed the bar after one missed tray poll")
+            failures += 1
+        } else {
+            reload.status.button = NSStatusItem.Button()
+            reload.checkPermission()
+            precondition(reload.status.button?.target === reload && reload.visibility.isFiltering)
+            precondition(reload.rescan != nil, "A recovered tray must finish the deferred refresh")
+        }
+        reload.applicationWillTerminate(quit)
+
+        let clock = filtered()
+        let clockPoint = CGPoint(x: 985, y: 12)
+        clock.clocks = [CGRect(x: 950, y: 0, width: 70, height: 24)]
+        MenuItems.clockTarget = clockPoint
+        MenuAccess.beforeReply = { clock.queueRefresh() }
+        clock.handleClockClick(at: clockPoint, time: ProcessInfo.processInfo.systemUptime)
+        if !clock.visibility.isFiltering || clock.phase != .ready {
+            print("FAIL: a delayed clock reply released the filter after a layout invalidation")
+            failures += 1
+        }
+        if failures != 0 { exit(1) }
+        // Both an abandoned click and a later unrelated click can leave
+        // the first AX hit valid but obsolete. A fresh clock hit must work.
+        MenuAccess.beforeReply = {
+            clock.handleClockClick(at: .zero, time: ProcessInfo.processInfo.systemUptime)
+        }
+        clock.handleClockClick(at: clockPoint, time: ProcessInfo.processInfo.systemUptime)
+        precondition(clock.visibility.isFiltering && clock.phase == .ready)
+        clock.handleClockClick(at: clockPoint, time: ProcessInfo.processInfo.systemUptime)
+        precondition(!clock.visibility.isFiltering && clock.phase == .clock)
+        precondition(DispatchQueue.main.pending == 2)
+        clock.applicationWillTerminate(quit)
+        DispatchQueue.main.runPendingReads()
+        precondition(clock.phase == .exiting && DispatchQueue.main.pending == 0)
+        MenuItems.clockTarget = nil
+        NSRunningApplication.running = [owner]
         let paused = makeController()
         paused.pause()
         let unpinned = "test.tray.unpinned"
@@ -787,6 +868,63 @@ private extension AppController {
         quitting.showOverview()
         NSApp.expectQuit(quitting.setup.onQuit)
         print("Overview, pending row, menu bar recovery, setup dismissal and explicit quit passed offscreen.")
+    }
+
+    static func testVoluntaryPause(defaults: UserDefaults, root: URL) {
+        let quit = Notification(name: NSApplication.willTerminateNotification)
+        defer {
+            BarMode.ProcessInfo.processInfo.operatingSystemVersion.majorVersion = 27
+            defaults.removeObject(forKey: nativeModeKey)
+            NSApp.trusted = true
+        }
+        enum Change { case permission, mode, reauthorize, resume, overviewResume }
+        let cases: [(Int, Bool, Change)] = [(26, false, .permission), (28, false, .permission),
+            (27, false, .permission), (27, true, .permission), (27, false, .mode),
+            (27, true, .mode), (27, true, .reauthorize), (27, false, .resume), (27, true, .overviewResume)]
+        for (major, native, change) in cases {
+            BarMode.ProcessInfo.processInfo.operatingSystemVersion.majorVersion = major
+            defaults.set(native, forKey: nativeModeKey)
+            let app = AppController(defaults: defaults)
+            app.status = NSStatusItem()
+            if app.mode != .hosted { app.classic = ClassicBar() }
+            app.setup.allowPresentation = true
+            app.nativeAccess = NativeSwitchAccess(granted: true)
+            app.nativeSession = NativeSession(journalURL: root.appendingPathComponent("paused/undo.json"),
+                                              read: { fatalError("Read during pause") },
+                                              replace: { _, _ in fatalError("Write during pause") })
+            if app.mode == .hosted { app.barChanges.start() }
+            app.pause()
+            guard !app.barChanges.sampling else {
+                print("FAIL: Show All Items left the background host scanner running")
+                exit(1)
+            }
+            switch change {
+            case .mode:
+                app.toggleNativeMode(NSMenuItem())
+                precondition(app.nativeModeEnabled != native)
+            case .reauthorize:
+                app.reauthorizeNativeAccess()
+            case .permission, .resume, .overviewResume:
+                if change == .overviewResume { app.showOverview() }
+                NSApp.trusted = false
+                if change == .resume { app.togglePause() }
+                else if change == .overviewResume { app.setup.onOverview(.resume) }
+                else { app.checkPermission() }
+                precondition(app.phase == .permission && DispatchQueue.main.pending == 0)
+                NSApp.trusted = true
+                app.checkPermission()
+            }
+            if change == .resume || change == .overviewResume {
+                precondition(app.phase == .starting && DispatchQueue.main.pending == 1 && app.barChanges.sampling)
+            } else {
+                precondition(!app.barChanges.sampling)
+                precondition(app.phase == .paused && DispatchQueue.main.pending == 0 && !app.setup.isVisible)
+                precondition((app.classic?.starts ?? 0) == 0 && !app.visibility.isFiltering && !app.nativeSession.active)
+            }
+            app.applicationWillTerminate(quit)
+            DispatchQueue.main.runPendingReads()
+            precondition(app.phase == .exiting && DispatchQueue.main.pending == 0)
+        }
     }
 
     static func testNativeRecovery(defaults: UserDefaults, root: URL) throws {
@@ -1067,10 +1205,20 @@ private extension AppController {
             MenuItems.replies = replies
             controller.activate(first, secondary: false)
             guard let ticket = controller.activationTicket else { fatalError("Missing action ticket") }
-            for _ in replies {
+            let preparationTimer = controller.activationWatchdog
+            for reply in replies {
                 precondition(controller.activationTicket === ticket && !ticket.isCancelled)
                 DispatchQueue.main.nextRead()
-                store.verify(hidden: [b], writes: writes + 1)
+                if reply == .unavailable {
+                    precondition(controller.phase == .ready && controller.temporaryBundle == nil)
+                    store.verify(hidden: both, writes: writes + 2)
+                } else {
+                    if reply == .notReady && DispatchQueue.main.pending > 0 {
+                        precondition(controller.activationWatchdog === preparationTimer,
+                                     "A settling slot must not reset the hard preparation deadline")
+                    }
+                    store.verify(hidden: [b], writes: writes + 1)
+                }
             }
             if cancel {
                 ticket.cancel()
@@ -1078,12 +1226,47 @@ private extension AppController {
             }
             precondition(MenuItems.replies.isEmpty && MenuItems.resolutions == resolutions + replies.count)
             precondition(MenuItems.actions.count == before + expectedClicks && DispatchQueue.main.pending == 0)
-            precondition(controller.temporaryFrames == [MenuItems.frame] && controller.temporaryBundle == a)
-            guard let close = controller.activationWatchdog else { fatalError("No return after resolution") }
-            close.perform()
+            if replies.last != .unavailable {
+                precondition(controller.temporaryFrames == [MenuItems.frame] && controller.temporaryBundle == a)
+                guard let close = controller.activationWatchdog else { fatalError("No return after resolution") }
+                close.perform()
+            }
             writes += 2
             check(both, writes: writes)
         }
+        // A final incomplete resolution needs a fresh display-only check.
+        // Its last known frame may have disappeared behind another icon.
+        let beforeLostSlot = MenuItems.actions.count
+        MenuItems.lostFinalSlot = true
+        MenuItems.replies = Array(repeating: .notReady, count: temporaryDelays.count)
+        controller.activate(first, secondary: false)
+        for _ in temporaryDelays { DispatchQueue.main.nextRead() }
+        MenuItems.lostFinalSlot = false
+        guard controller.phase == .ready && controller.temporaryBundle == nil,
+              MenuItems.actions.count == beforeLostSlot else {
+            print("FAIL: the last unavailable frame still produced a manual click offer")
+            exit(1)
+        }
+        writes += 2
+        check(both, writes: writes)
+        // A real click while the Option-only check is pending has priority
+        // even though no automatic action ticket exists for this gesture.
+        controller.revealOriginal(first)
+        var userReturn: DispatchWorkItem?
+        MenuAccess.beforeReply = {
+            MenuAccess.beforeReply = {
+                controller.scheduleTemporaryReturn(after: 30, token: controller.revision)
+                userReturn = controller.activationWatchdog
+            }
+        }
+        DispatchQueue.main.nextRead()
+        guard let userReturn, controller.activationWatchdog === userReturn else {
+            print("FAIL: a late manual prompt shortened an active popup's return timer")
+            exit(1)
+        }
+        userReturn.perform()
+        writes += 2
+        check(both, writes: writes)
         // A gap in host membership cannot shorten the manual-click timer.
         // A sibling appearing in the same group revokes the reveal.
         controller.revealOriginal(first)
@@ -1096,6 +1279,84 @@ private extension AppController {
         MenuItems.conflict = false
         writes += 2
         check(both, writes: writes)
+        // A second copy can start while the icon is becoming visible.
+        // Never send an action to a now ambiguous owner or hide both.
+        let beforeDuplicate = MenuItems.actions.count
+        controller.activate(first, secondary: false)
+        let racingCopy = NSRunningApplication(a, 700098, first.originalOwner?.bundleURL)
+        NSRunningApplication.running.append(racingCopy)
+        DispatchQueue.main.nextRead()
+        writes += 1
+        guard controller.phase == .ready, controller.managedHidden == [b],
+              MenuItems.actions.count == beforeDuplicate else {
+            print("FAIL: a newly ambiguous temporary target was still offered or opened")
+            exit(1)
+        }
+        store.verify(hidden: [b], writes: writes)
+        NSRunningApplication.running.removeAll { $0.processIdentifier == racingCopy.processIdentifier }
+        refresh([first])
+        check([b], writes: writes)
+        window.move(a, true)
+        writes += 1
+        check(both, writes: writes)
+
+        // A second copy can start just after the reveal. Its presence
+        // invalidates the old one-app decision, even before a workspace
+        // launch notification arrives. Never hide both on the old timer.
+        controller.revealOriginal(first)
+        DispatchQueue.main.nextRead()
+        let duplicate = NSRunningApplication(a, 700099, first.originalOwner?.bundleURL)
+        NSRunningApplication.running.append(duplicate)
+        controller.activationWatchdog!.perform()
+        writes += 1
+        guard controller.managedHidden == [b], store.writes == writes,
+              controller.nativeHintText != nil, controller.temporaryBundle == nil else {
+            print("FAIL: temporary return hid another running copy of the same app")
+            exit(1)
+        }
+        store.verify(hidden: [b], writes: writes)
+        NSRunningApplication.running.removeAll { $0.processIdentifier == duplicate.processIdentifier }
+        refresh([first])
+        check([b], writes: writes)
+        window.move(a, true)
+        writes += 1
+        check(both, writes: writes)
+
+        // An unrelated launch must not interrupt the requested return.
+        controller.revealOriginal(first)
+        DispatchQueue.main.nextRead()
+        _ = try owner("test.organizer.unrelated", 700095)
+        controller.activationWatchdog!.perform()
+        writes += 2
+        check(both, writes: writes)
+
+        // A newly launched accessory in the same app can own its own
+        // menu button before the next discovery updates the catalog.
+        controller.revealOriginal(first)
+        DispatchQueue.main.nextRead()
+        let helperID = "test.organizer.alpha.helper"
+        let url = first.originalOwner!.bundleURL!.appendingPathComponent("Contents/Helpers/Child.app", isDirectory: true)
+        let contents = url.appendingPathComponent("Contents", isDirectory: true)
+        try FileManager.default.createDirectory(at: contents, withIntermediateDirectories: true)
+        let info = ["CFBundlePackageType": "APPL", "CFBundleIdentifier": helperID]
+        try PropertyListEncoder().encode(info).write(to: contents.appendingPathComponent("Info.plist"))
+        let helper = NSRunningApplication(helperID, 700097, url)
+        NSRunningApplication.running.append(helper)
+        controller.activationWatchdog!.perform()
+        writes += 1
+        guard controller.managedHidden == [b], store.writes == writes,
+              controller.nativeHintText != nil, controller.temporaryBundle == nil else {
+            print("FAIL: temporary return reused a switch after its app gained a new helper")
+            exit(1)
+        }
+        store.verify(hidden: [b], writes: writes)
+        NSRunningApplication.running.removeAll { $0.processIdentifier == helper.processIdentifier }
+        refresh([first])
+        check([b], writes: writes)
+        window.move(a, true)
+        writes += 1
+        check(both, writes: writes)
+
         // A process can exit while the original is open. Even when its
         // replacement reuses all visible identifiers, a stale timer must
         // leave it alone until an explicit return through Organize Icons.
@@ -1177,6 +1438,36 @@ private extension AppController {
                 precondition(TBMenuVisibility.requests!.last == initial && TBMenuVisibility.requests!.count == writes + 2)
                 precondition(app.phase == .ready && app.temporaryBundle == nil && app.managedHidden == both)
             }
+            // The original button became invalid after its frame was
+            // accepted. Don't invite the user to click a different target.
+            MenuItems.replies = [.unavailable]
+            app.activate(item, secondary: false)
+            DispatchQueue.main.nextRead()
+            guard app.temporaryBundle == nil, app.phase == .ready, app.managedHidden == both else {
+                print("FAIL: an invalidated temporary button stayed exposed for a manual click")
+                exit(1)
+            }
+            DispatchQueue.main.nextRead()
+            // Display-only and refused clicks also need a foreground hit.
+            // Another window can cover a still-valid AX menu bar frame.
+            MenuItems.lostFinalSlot = true
+            for displayOnly in [true, false] {
+                let before = MenuItems.actions.count
+                if displayOnly { app.revealOriginal(item) }
+                else {
+                    MenuItems.replies = [.manual]
+                    app.activate(item, secondary: true)
+                }
+                for _ in 0...temporaryDelays.count where DispatchQueue.main.pending > 0 {
+                    DispatchQueue.main.nextRead()
+                }
+                guard app.phase == .ready, app.temporaryBundle == nil, app.managedHidden == both,
+                      MenuItems.actions.count == before else {
+                    print("FAIL: a covered slot was offered for manual activation", id, displayOnly)
+                    exit(1)
+                }
+            }
+            MenuItems.lostFinalSlot = false
             // A second instance invalidates the preflight. It must never
             // authorize even a temporary slot, let alone a hidden press.
             let count = MenuItems.actions.count, writes = TBMenuVisibility.requests!.count
@@ -1230,9 +1521,42 @@ private extension AppController {
         BarMode.ProcessInfo.processInfo = system
         let original = NSRunningApplication(id, pid, home)
         NSRunningApplication.running = [original]
+        // A launch probe can overlap a half-published multi-button group.
+        // Keep the delayed retry until we can adopt all of its buttons.
+        do {
+            let fresh = AppController(defaults: defaults)
+            fresh.phase = .ready
+            fresh.probes.add(pid: pid, bundleID: id, url: home)
+            let primary = MenuItemRef(bundleID: id, pid: pid, identifier: "first", originalOwner: original)
+            let extra = MenuItemRef(bundleID: id, pid: pid, identifier: "second", originalOwner: original)
+            MenuAccess.visible = [primary]
+            MenuAccess.slotOverride = [pid: 2]
+            TBMenuVisibility.requests = []
+            fresh.scanNewButtons(token: fresh.revision, generation: fresh.appListGeneration)
+            guard fresh.catalog.isEmpty, fresh.managedHidden.isEmpty, fresh.probes.contains(pid),
+                  fresh.probes.ready().isEmpty, fresh.followUp != nil else {
+                print("FAIL: a partial first menu bar cancelled the launched app's delayed retry")
+                exit(1)
+            }
+            MenuAccess.visible = [primary, extra]
+            fresh.scanNewButtons(token: fresh.revision, generation: fresh.appListGeneration)
+            precondition(!fresh.probes.contains(pid) && fresh.catalog.count == 2 && fresh.managedHidden == [id])
+            DispatchQueue.main.runPendingReads()
+            fresh.stopTracking()
+            fresh.rescan?.cancel()
+            fresh.visibility.restore()
+            TBMenuVisibility.requests = nil
+            MenuAccess.slotOverride = nil
+            MenuAccess.visible = []
+        }
         let app = AppController(defaults: defaults)
         app.phase = .ready
-        app.catalog = [MenuItemRef(bundleID: id, pid: pid, identifier: id, originalOwner: original)]
+        let first = MenuItemRef(bundleID: id, pid: pid, identifier: id, isSupplementary: true, originalOwner: original)
+        let second = MenuItemRef(bundleID: id, pid: pid, identifier: "extra", isSupplementary: true, originalOwner: original)
+        app.catalog = [first, second]
+        _ = app.hiddenGroups.updating(app.catalog, complete: app.catalog, requested: [pid: id])
+        _ = app.hiddenGroups.updating(app.catalog, complete: [first], requested: [pid: id])
+        precondition(app.hiddenGroups.confirming == [pid] && app.hiddenGroups.isVerified(app.catalog))
         app.recentOwners = app.currentOwners()
         app.watchHiddenItems()
         MenuAccess.visible = app.catalog
@@ -1241,6 +1565,10 @@ private extension AppController {
             NSRunningApplication.running = [NSRunningApplication(id, pid, home)]
             app.appsChanged()
             precondition(!app.drawer.isVisible && app.badges.watched.isEmpty && app.catalog.isEmpty)
+            guard app.hiddenGroups.confirming.isEmpty && !app.hiddenGroups.isVerified([first, second]) else {
+                print("FAIL: a reused PID inherited an earlier launch's pending button removal")
+                exit(1)
+            }
             precondition(app.probes.contains(pid))
         }
         app.scanNewButtons(token: app.revision, generation: app.appListGeneration)
@@ -1466,6 +1794,16 @@ private extension AppController {
         MenuItems.meters = [meter]
         retryMeter()
         precondition(meterCount() == 1)
+
+        let beforeBurst = MenuItems.meterReads
+        MenuAccess.beforeReply = { for _ in 0..<15 { window.refresh() } }
+        window.refresh()
+        let burstReads = MenuItems.meterReads - beforeBurst
+        guard burstReads == 2 && meterCount() == 1 else {
+            print("FAIL: repeated organizer refreshes queued", burstReads, "iStat reads instead of two")
+            exit(1)
+        }
+        finishRefresh()
 
         // The meter's separate AX request can time out while its original
         // owner is still running. Refresh Icons must keep the verified row.

@@ -42,7 +42,8 @@ enum ArtworkMark: Equatable {
         let blue = !values.isDisjoint(with: ["🔵", "blue dot", "蓝点", "蓝色圆点"])
         let red = !values.isDisjoint(with: ["🔴", "red dot", "红点", "红色圆点"])
         let clear = !values.isDisjoint(with: [
-            "no dot", "no status dot", "no blue dot", "no red dot", "无状态点", "无红点", "无蓝点"
+            "no dot", "no status dot", "no blue dot", "no red dot", "无状态点", "无红点", "无蓝点",
+            "无红色圆点", "无蓝色圆点"
         ])
         return (blue, red, clear)
     }
@@ -66,25 +67,28 @@ enum ArtworkMark: Equatable {
 
     static func embedded(in labels: [String], owner: String) -> (mark: Self?, conflict: Bool) {
         guard BadgeTotal.eligible(owner) else { return (nil, false) }
-        let counts = Set(labels.compactMap { raw -> String? in
-            guard raw.utf16.count <= 40 else { return nil }
+        var count: String?
+        var mark: Self?
+        for raw in labels where raw.utf16.count <= 40 {
             let text = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             // A title or a number on the parent button is not evidence that
             // its image contains a badge. Require an explicit image label.
             guard let prefix = ["badge ", "badge: ", "角标 ", "角标："].first(where: text.hasPrefix) else {
-                return nil
+                continue
             }
             let value = String(text.dropFirst(prefix.count))
-            // Zero can contradict another field but is never a positive count.
-            if value == "0" { return value }
-            let digits = value.hasSuffix("+") ? value.dropLast() : value[...]
-            guard (1...2).contains(digits.utf8.count), let n = Int(digits), n > 0,
-                  String(n) == digits else { return nil }
-            return value
-        })
-        guard counts.count <= 1 else { return (nil, true) }
-        guard let value = counts.first, value != "0" else { return (nil, false) }
-        return (.embeddedCount(value), false)
+            // Even an unsupported stamp can contradict a second field or
+            // expose a number as plain artwork after the Dock badge clears.
+            let folded = value.folding(options: .widthInsensitive, locale: nil)
+            let digits = folded.hasSuffix("+") ? folded.dropLast() : folded[...]
+            guard !digits.isEmpty, digits.utf8.allSatisfy({ (48...57).contains($0) }) else { continue }
+            if let count, count != folded { return (nil, true) }
+            count = folded
+            if value == folded, digits.count <= 2, let n = Int(digits), n > 0, String(n) == digits {
+                mark = .embeddedCount(value)
+            }
+        }
+        return (mark, mark == nil && count != nil && count != "0")
     }
 }
 
@@ -122,6 +126,7 @@ struct StatusBitmap {
         bitmap.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
         var dark = true, light = true, clear = false, visible = false, grayscale = true
         var minX = w, maxX = -1, minY = h, maxY = -1, ink = 0, spot = 0, otherColor = 0
+        var weight = 0, weightedX = 0, weightedY = 0, leastAlpha = 255, peakAlpha = 0
         let chat = owner == "com.openai.codex" || owner == "com.openai.chat"
         let weChat = owner == "com.tencent.xinWeChat"
         func isSpot(at offset: Int) -> Bool {
@@ -156,6 +161,11 @@ struct StatusBitmap {
                 let x = (offset / 4) % w, y = (offset / 4) / w
                 minX = min(minX, x); minY = min(minY, y)
                 maxX = max(maxX, x); maxY = max(maxY, y)
+                weight += a
+                weightedX += x * a
+                weightedY += y * a
+                leastAlpha = min(leastAlpha, a)
+                peakAlpha = max(peakAlpha, a)
                 spot += 1
             } else {
                 otherColor += 1
@@ -181,38 +191,37 @@ struct StatusBitmap {
         // glyph. This classification never paints pixels or invents a count.
         let dx = maxX - minX + 1, dy = maxY - minY + 1
         func filledSpot() -> Bool {
-            // A hollow ring, separated bars, or an angled logo can have
-            // the same bounds and area as a disk. Require one continuous,
-            // centered run on every line, with a filled middle.
-            let mid = (minX + maxX) / 2
-            var before = 0, previous = 0
+            // A fractional center can add an extra row or column of
+            // partially covered pixels. Keep the tighter area limits for
+            // opaque shapes, where a small square could look like a disk.
+            let soft = peakAlpha - leastAlpha > 16
+            let area = dx * dy
+            guard spot * 100 >= area * (soft ? 50 : 60),
+                  spot * 100 <= area * (soft ? 95 : 90) else { return false }
+            let cx = Double(weightedX) / Double(weight)
+            let cy = Double(weightedY) / Double(weight)
+            // A filled disk has no gaps closer to its center than its rim.
+            // Compare both axes together to reject crosses and hollow marks.
+            var outer = 0.0, gap = Double.infinity
             for y in minY...maxY {
-                var left = maxX + 1, right = minX - 1, count = 0
                 for x in minX...maxX {
-                    let i = (y * w + x) * 4
-                    if isSpot(at: i) {
-                        left = min(x, left)
-                        right = x
-                        count += 1
+                    let u = Double(x) - cx, v = Double(y) - cy
+                    let distance = u * u + v * v
+                    if isSpot(at: (y * w + x) * 4) {
+                        outer = max(outer, distance)
+                    } else {
+                        gap = min(gap, distance)
                     }
                 }
-                guard left <= mid, mid <= right, count == right - left + 1,
-                      abs((left - minX) - (maxX - right)) <= 1 else { return false }
-                if abs(y * 2 - minY - maxY) <= dy / 2 && count * 4 < dx * 3 { return false }
-                // A disk tapers at each end. Its middle row in any three
-                // must be at least their outer rows' mean width, within a
-                // pixel of rounding. This excludes the arms of a plus sign.
-                if dy >= 6, y == minY || y == maxY, count == dx { return false }
-                if y >= minY + 2, before + count > 2 * previous + 2 { return false }
-                before = previous
-                previous = count
             }
-            return true
+            // Sampling also shifts the centroid of an opaque disk when it
+            // falls between pixels. Keep exact ties out of symmetric masks.
+            let offGrid = (2 * weightedX) % weight != 0 || (2 * weightedY) % weight != 0
+            return soft || offGrid ? outer.squareRoot() <= gap.squareRoot() + 0.125 : outer < gap
         }
         if clear, ink > spot, otherColor <= 2, spot >= 4, minX * 2 >= w,
            abs(dx - dy) <= max(1, dy / 4), max(dx, dy) * 2 <= h,
-           (minY + maxY) * 2 <= h * 3, spot * 10 >= dx * dy * 6, spot * 10 <= dx * dy * 9,
-           filledSpot() {
+           (minY + maxY) * 2 <= h * 3, filledSpot() {
             coloredDot = chat ? .blueDot : .redDot
         } else {
             coloredDot = nil
@@ -254,7 +263,7 @@ struct ArtworkFrame {
     let mark: ArtworkMark?
 
     init?(owner: String, data: Data?, buttonLabels: [String] = [], imageLabels: [String] = [],
-          previous: ArtworkFrame? = nil) {
+          previous: ArtworkFrame? = nil, disputedPixels: (Int) -> Void = { _ in }) {
         self.owner = owner
         self.data = data
         let labels = buttonLabels + imageLabels
@@ -277,7 +286,10 @@ struct ArtworkFrame {
         let embedded = ArtworkMark.embedded(in: imageLabels, owner: owner)
         // A disputed number must not slip through as unmarked artwork when
         // the Dock count clears. A verified solid dot has no number to hide.
-        guard !embedded.conflict || decoded.coloredDot != nil else { return nil }
+        guard !embedded.conflict || decoded.coloredDot != nil else {
+            if let fingerprint = decoded.badgeFingerprint { disputedPixels(fingerprint) }
+            return nil
+        }
         mark = decoded.coloredDot ?? embedded.mark ?? label
     }
 
@@ -294,7 +306,15 @@ struct EmbeddedBadgeHistory {
     private var countFingerprint: Int?
     private var ambiguous = false
 
-    mutating func verified(_ frame: ArtworkFrame?) -> ArtworkFrame? {
+    mutating func verified(_ frame: ArtworkFrame?, disputedPixels: Int? = nil) -> ArtworkFrame? {
+        // Even the very first reading can contradict itself. Losing those
+        // labels later must not turn the rejected number into a plain icon.
+        if let disputedPixels {
+            fingerprint = disputedPixels
+            countFingerprint = nil
+            ambiguous = true
+            return nil
+        }
         guard let frame, let pixels = frame.bitmap?.badgeFingerprint else { return frame }
         let label: Int?
         if case let .embeddedCount(value) = frame.mark { label = value.hashValue } else { label = nil }

@@ -132,6 +132,32 @@ enum StatusGlyphTests {
             check(StatusGlyph.load(for: id, in: file) == nil, "Do not load loose linked artwork as a catalog symbol")
         }
 
+        // The fallback uses a neutral share-extension mask. Permanently
+        // baking a colored indicator into it would survive a live clear.
+        let weChatID = "com.tencent.xinWeChat"
+        let weChat = try fixture(weChatID)
+        let share = weChat.appendingPathComponent("Contents/PlugIns/WeChatMacShare.appex/Contents")
+        let resources = share.appendingPathComponent("Resources")
+        try files.createDirectory(at: resources, withIntermediateDirectories: true)
+        let info = ["CFBundleIdentifier": weChatID + ".WeChatMacShare", "CFBundlePackageType": "XPC!"]
+        try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
+            .write(to: share.appendingPathComponent("Info.plist"))
+        let logo = resources.appendingPathComponent("WeChatLogo.tiff")
+        let context = CGContext(data: nil, width: 68, height: 56, bitsPerComponent: 8, bytesPerRow: 68 * 4,
+                                space: CGColorSpaceCreateDeviceRGB(),
+                                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        context.setFillColor(gray: 0, alpha: 0.3)
+        context.fill(CGRect(x: 8, y: 8, width: 42, height: 40))
+        try NSBitmapImageRep(cgImage: context.makeImage()!).tiffRepresentation!.write(to: logo)
+        let neutral = StatusGlyph.load(for: weChatID, in: weChat)
+        check(neutral?.isTemplate == true && neutral?.size == NSSize(width: 34, height: 28),
+              "Keep the neutral WeChat fallback legible.")
+        context.setFillColor(red: 1, green: 0, blue: 0, alpha: 1)
+        context.fillEllipse(in: CGRect(x: 49, y: 39, width: 12, height: 12))
+        try NSBitmapImageRep(cgImage: context.makeImage()!).tiffRepresentation!.write(to: logo)
+        check(StatusGlyph.load(for: weChatID, in: weChat) == nil,
+              "A red dot in a static WeChat resource cannot attest to live activity.")
+
         let vpnID = "org.ikuuu.vpn"
         let vpn = try fixture(vpnID)
         let embedded = vpn.appendingPathComponent(

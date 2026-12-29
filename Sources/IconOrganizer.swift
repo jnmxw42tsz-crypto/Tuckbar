@@ -21,7 +21,9 @@ final class IconOrganizer: NSObject, NSTableViewDataSource, NSTableViewDelegate,
     private let drawer = Column(drawer: true)
     private var entries: [Entry] = []
     private var movableIDs = Set<String>()
-    private var windowVersion = 0
+    // AppKit can retain a move button while the table reloads. A fresh
+    // appearance of the same ID must not revive that older action.
+    private var buttonTokens: [String: UUID] = [:]
     private var firstClick: Entry?
     private static let pasteboardType = NSPasteboard.PasteboardType("local.tuckbar.MenuDrawer.organizer")
     private struct Drag {
@@ -125,7 +127,7 @@ final class IconOrganizer: NSObject, NSTableViewDataSource, NSTableViewDelegate,
     }
 
     func windowWillClose(_ notification: Notification) {
-        windowVersion &+= 1
+        buttonTokens.removeAll()
         movableIDs.removeAll()
         cancelGesture()
         bar.table.deselectAll(nil)
@@ -140,18 +142,28 @@ final class IconOrganizer: NSObject, NSTableViewDataSource, NSTableViewDelegate,
             guard entry.movable, !entry.id.isEmpty, grouped[entry.id.lowercased()]?.count == 1 else { return nil }
             return entry.id
         })
+        func current(_ source: Entry) -> Entry? {
+            guard let matches = grouped[source.id.lowercased()], matches.count == 1,
+                  let entry = matches.first, entry.id == source.id, entry.name == source.name else { return nil }
+            return entry
+        }
         func stillMovable(_ source: Entry) -> Bool {
-            movableIDs.contains(source.id) && entries.contains {
-                $0.id == source.id && $0.name == source.name && $0.inDrawer == source.inDrawer
-            }
+            movableIDs.contains(source.id) && current(source)?.inDrawer == source.inDrawer
         }
         if let drag, !stillMovable(drag.entry) { cancelGesture() }
         if let firstClick, !stillMovable(firstClick) { self.firstClick = nil }
+        for old in self.entries where !stillMovable(old) { buttonTokens[old.id] = nil }
+        // Follow an app through an intermediate lock or a column change,
+        // but never redirect the next arrow key to a conflicting identity.
+        for column in [bar, drawer] {
+            if let selected = column.selectedEntry, current(selected) == nil { column.table.deselectAll(nil) }
+        }
         self.entries = entries
         reloadColumns()
     }
 
     @objc private func filterChanged() {
+        buttonTokens.removeAll()
         cancelGesture()
         reloadColumns(revealSelection: true)
     }
@@ -160,6 +172,9 @@ final class IconOrganizer: NSObject, NSTableViewDataSource, NSTableViewDelegate,
         guard control === search, !textView.hasMarkedText(),
               selector == #selector(NSResponder.insertNewline(_:)) || selector == #selector(NSResponder.moveDown(_:))
         else { return false }
+        // Return or Down may reach the delegate before the field's final
+        // search action. Resolve the command against the current text.
+        filterChanged()
         // Select a result without changing its placement. Prefer a movable
         // match even when the first column contains only locked items.
         let columns = [bar, drawer]
@@ -263,10 +278,11 @@ final class IconOrganizer: NSObject, NSTableViewDataSource, NSTableViewDelegate,
         let reuse = NSUserInterfaceItemIdentifier("OrganizerCell")
         let cell = tableView.makeView(withIdentifier: reuse, owner: self) as? Cell ?? Cell()
         cell.identifier = reuse
-        // AppKit may retain a control after its window has closed. Reopening
-        // with the same app listed must not revive that old action.
-        cell.show(entry, movable: movableIDs.contains(entry.id)) { [weak self, windowVersion] in
-            guard let self, self.windowVersion == windowVersion else { return }
+        let movable = movableIDs.contains(entry.id)
+        let token = buttonTokens[entry.id] ?? UUID()
+        if movable { buttonTokens[entry.id] = token }
+        cell.show(entry, movable: movable) { [weak self] in
+            guard let self, self.buttonTokens[entry.id] == token else { return }
             self.requestMove(entry.id, toDrawer: !entry.inDrawer)
         }
         return cell

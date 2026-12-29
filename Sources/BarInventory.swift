@@ -11,12 +11,12 @@ enum MeterReading<Item> {
 protocol BarMember {
     var pid: pid_t { get }
     var bundleID: String { get }
+    var identifier: String { get }
     func sameElement(as other: Self) -> Bool
 }
 
 protocol OwnerExtra: BarMember {
     var isSupplementary: Bool { get }
-    var identifier: String { get }
 }
 
 /// A hidden owner has no host slots to count. First establish the entire
@@ -24,13 +24,22 @@ protocol OwnerExtra: BarMember {
 /// nonempty readings before retiring or replacing any of its handles.
 struct HiddenMenuGroups<Item: OwnerExtra> {
     private var verified: [pid_t: [Item]] = [:]
-    private var pending: [pid_t: [Item]] = [:]
+    private struct Proposal {
+        let original: [Item]
+        let replacement: [Item]
+    }
+    private var pending: [pid_t: Proposal] = [:]
 
     var confirming: Set<pid_t> { Set(pending.keys) }
 
     mutating func retain(_ owners: [pid_t: String]) {
         verified = verified.filter { owners[$0.key] == $0.value.first?.bundleID }
-        pending = pending.filter { verified[$0.key] != nil }
+        pending = pending.filter { owners[$0.key] == $0.value.original.first?.bundleID }
+    }
+
+    mutating func forget(_ pid: pid_t) {
+        verified[pid] = nil
+        pending[pid] = nil
     }
 
     mutating func interrupt() { pending.removeAll() }
@@ -63,20 +72,24 @@ struct HiddenMenuGroups<Item: OwnerExtra> {
                 verified[pid] = fresh
                 continue
             }
-            guard old.count > 1, old.allSatisfy({ $0.isSupplementary == old[0].isSupplementary }),
+            guard old.allSatisfy({ $0.isSupplementary == old[0].isSupplementary }),
                   distinctHandles(old) else { continue }
             if matches(old, fresh) {
                 // After pinning, the catalog can hold native references to
                 // these same controls. Keep their original click paths and
                 // labels. A complete extras bar must match every handle.
-                verified[pid] = old
+                verified[pid] = old.count > 1 ? old : nil
                 continue
             }
-            guard verified[pid] != nil, safeChange(from: old, to: fresh) else { continue }
-            guard let proposal else { pending[pid] = fresh; continue }
+            guard old.count == 1 || verified[pid] != nil, safeChange(from: old, to: fresh) else { continue }
+            guard let proposal else {
+                pending[pid] = Proposal(original: old, replacement: fresh)
+                continue
+            }
             // A conflicting second observation releases the priority slot
             // so a constantly changing owner cannot starve other owners.
-            guard matches(proposal, fresh) else { continue }
+            guard proposal.original.first?.isSupplementary == old[0].isSupplementary,
+                  matches(proposal.original, old), matches(proposal.replacement, fresh) else { continue }
             let retained = old[0].isSupplementary ? fresh : old.filter { item in
                 fresh.contains { $0.sameElement(as: item) }
             }
@@ -110,6 +123,13 @@ struct HiddenMenuGroups<Item: OwnerExtra> {
             let ids = group.map(\.identifier).filter { !$0.isEmpty }
             guard Set(ids).count == ids.count else { return false }
         }
+        // A lone extras-bar button has no surviving sibling to anchor it.
+        // Only two complete, identical reads of its unique, nonempty ID can
+        // replace its handle. A native slot keeps its original click path.
+        if old.count == 1 {
+            return old[0].isSupplementary && fresh.count == 1 && !old[0].identifier.isEmpty &&
+                fresh[0].identifier == old[0].identifier
+        }
         let survivors = fresh.filter { item in old.contains { $0.sameElement(as: item) } }
         guard !survivors.isEmpty, survivors.allSatisfy({ item in
             old.contains { $0.sameElement(as: item) && $0.identifier == item.identifier }
@@ -131,9 +151,34 @@ struct BarInventory<Item: BarMember> {
     let slots: [pid_t: Int]
     let live: Bool
 
+    /// A partial group can move between displays. Equal counts alone
+    /// cannot prove that the same buttons disappeared on both readings.
+    struct Removal {
+        let original: [Item]
+        let survivors: [Item]
+
+        func confirms(original group: [Item], survivors latest: [Item]) -> Bool {
+            func sameGroup(_ before: [Item], _ after: [Item]) -> Bool {
+                guard before.count == after.count else { return false }
+                var remaining = after
+                for item in before {
+                    guard let index = remaining.firstIndex(where: {
+                        $0.bundleID == item.bundleID && $0.identifier == item.identifier &&
+                            $0.sameElement(as: item)
+                    }) else { return false }
+                    remaining.remove(at: index)
+                }
+                return true
+            }
+            return sameGroup(original, group) && sameGroup(survivors, latest)
+        }
+    }
+
+    typealias Confirmations = [pid_t: Removal]
+
     struct Update {
         let items: [Item]
-        let confirm: [pid_t: Int]
+        let confirm: Confirmations
         let unresolved: Bool
     }
 
@@ -214,49 +259,40 @@ struct BarInventory<Item: BarMember> {
     /// The caller drops terminated processes first. Missing slots in a
     /// concealed application are expected. Shrinking a visible group needs
     /// two complete, consistent reads to survive Space and display changes.
-    func updating(_ previous: [Item], hidden: Set<String>, confirming: [pid_t: Int] = [:]) -> Update {
+    func updating(_ previous: [Item], hidden: Set<String>, confirming: Confirmations = [:]) -> Update {
         let old = Dictionary(grouping: previous, by: \.pid)
         let fresh = Dictionary(grouping: items, by: \.pid)
-        var confirm: [pid_t: Int] = [:]
+        var confirm = Confirmations()
         var keep = Set<pid_t>()
-        var incompleteHidden = Set<pid_t>()
         var unresolved = !live
         for (pid, count) in slots where (fresh[pid]?.count ?? 0) < count {
             if let bundle = old[pid]?.first?.bundleID, hidden.contains(bundle) { continue }
+            // The visibility filter works per app. On a new owner, even
+            // one partial row would hide siblings we cannot yet open.
+            if old[pid] == nil { keep.insert(pid) }
             unresolved = true
         }
         for (pid, group) in old {
             let count = fresh[pid]?.count ?? 0
             let expected = slots[pid] ?? 0
-            // A display change can expose just one host alias of a hidden
-            // group. Mixing that alias with previous handles duplicates a
-            // button and drops its sibling. Wait for a complete owner view.
-            if hidden.contains(group[0].bundleID), count < group.count {
-                keep.insert(pid)
-                incompleteHidden.insert(pid)
-                continue
-            }
             guard count < group.count || count < expected else { continue }
+            let observed = fresh[pid] ?? []
             if !live || count < expected || hidden.contains(group[0].bundleID) {
                 keep.insert(pid)
-            } else if confirming[pid] != count {
-                confirm[pid] = count
+            } else if confirming[pid]?.confirms(original: group, survivors: observed) != true {
+                confirm[pid] = Removal(original: group, survivors: observed)
                 keep.insert(pid)
             }
         }
 
-        // Don't reorder the row when a status title or the front app changes.
-        // Keep exact AX identities before matching any unfilled slots.
-        var remaining = items.filter { !incompleteHidden.contains($0.pid) }
-        var carry: [pid_t: Int] = [:]
-        for pid in keep {
-            let oldCount = old[pid]?.count ?? 0
-            let current = incompleteHidden.contains(pid) ? 0 : (fresh[pid]?.count ?? 0)
-            carry[pid] = max(oldCount, slots[pid] ?? 0) - current
-        }
+        // Never combine a partial new representation with old buttons.
+        // Keep the group in place until the missing siblings are confirmed.
+        var remaining = items.filter { !keep.contains($0.pid) }
         var ordered: [Item] = []
         for item in previous {
-            if let index = remaining.firstIndex(where: { item.sameElement(as: $0) }) {
+            if keep.contains(item.pid) {
+                ordered.append(item)
+            } else if let index = remaining.firstIndex(where: { item.sameElement(as: $0) }) {
                 ordered.append(remaining.remove(at: index))
             } else if hidden.contains(item.bundleID), let replacement = remaining.firstIndex(where: { candidate in
                 // Reserve every exact match for its original slot before
@@ -265,9 +301,6 @@ struct BarInventory<Item: BarMember> {
                     old[item.pid]?.contains(where: { $0.sameElement(as: candidate) }) != true
             }) {
                 ordered.append(remaining.remove(at: replacement))
-            } else if carry[item.pid, default: 0] > 0 {
-                carry[item.pid, default: 0] -= 1
-                ordered.append(item)
             }
         }
         return Update(items: ordered + remaining, confirm: confirm, unresolved: unresolved)

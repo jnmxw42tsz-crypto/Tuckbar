@@ -30,6 +30,20 @@ enum BadgeTests {
         check(BadgeTotal.display([weChat: "90", "com.tencent.qq": "23"]) == "99+", "Cap large totals")
         check(BadgeTotal.display([:]) == nil, "Clear the last count")
         check(DockBadges.normalize("９９＋") == "99+", "Full-width counts")
+        for (title, status, expected) in [
+            ("7", nil, "7"), (nil, "7", "7"), ("", "7", "7"),
+            ("WeChat", " ７ ", "7"), ("微信", "８＋", "8+"), ("７", "7", "7"),
+            ("120", "１２０", "99+"), ("7", "0", nil), ("０", "7", nil),
+            ("7", "8", nil), ("7", "7+", nil), ("120", "125", nil),
+            ("7 unread", "7", nil), ("7", "●", nil), ("syncing", "7", nil),
+            ("微信", "7%", nil), ("0", nil, nil), (nil, nil, nil)
+        ] as [(String?, String?, String?)] {
+            check(DockBadges.weChatCount(title: title, status: status) == expected,
+                  "A native status count needs an absent, neutral or agreeing title")
+        }
+        check(DockBadges.statusText(NSNumber(value: 7)) == "7", "Allow a numeric AXStatusLabel")
+        check(DockBadges.statusText(NSNumber(value: true)) == nil, "A Boolean is not one message")
+        check(DockBadges.statusText(NSNull()) == nil, "A null field is not a label")
         print("Badge and iStat policy passed \(checks) checks.")
     }
 }
