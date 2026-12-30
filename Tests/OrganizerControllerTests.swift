@@ -527,7 +527,10 @@ private enum OrganizerControllerTests {
         try AppController.testOrganizer(defaults: defaults, root: root)
         try AppController.testSharedSwitch(defaults: defaults, root: root)
         AppController.testHostedAndMirror(defaults: defaults)
-        AppController.testMeterRefresh(defaults: defaults)
+        for id in ["com.bjango.istatmenus.status", "com.bjango.istatmenus.helper"] {
+            AppController.testMeterRefresh(defaults: defaults, meterID: id)
+        }
+        AppController.testLateMeterAllowlist(defaults: defaults)
         AppController.testLiveOrganizer(defaults: defaults)
         AppController.testOwnerChanges(defaults: defaults)
         AppController.testHostedAnchors(defaults: defaults)
@@ -809,6 +812,39 @@ private extension AppController {
         precondition(!cancelled.openAfterDiscovery, "A restored tray must not replay a cancelled request")
         cancelScan(cancelled)
 
+        // A global shortcut is available even when AppKit has no button.
+        // Preserve the parity of toggles throughout the gap, including
+        // a request already queued before the button disappeared.
+        for presses in 1...3 {
+            let gap = makeController()
+            let owner = NSRunningApplication("test.tray.gap", 716002)
+            let priorOwners = NSRunningApplication.running, priorItems = MenuAccess.visible
+            NSRunningApplication.running = [owner]
+            MenuAccess.visible = [MenuItemRef(bundleID: owner.bundleIdentifier!, pid: owner.processIdentifier,
+                                              identifier: "test", originalOwner: owner)]
+            defer {
+                NSRunningApplication.running = priorOwners
+                MenuAccess.visible = priorItems
+            }
+            gap.start()
+            clickStatus(gap)
+            gap.status.button = nil
+            DispatchQueue.main.nextRead()
+            precondition(gap.phase == .waitingForTray && gap.openAfterDiscovery)
+            gap.drawer.usesInteractiveEvents = true
+            gap.checkPermission()
+            for _ in 1..<presses { gap.invokeTray(options: false) }
+            precondition(gap.trayChecksRemaining == 1, "Shortcuts must not reset the recovery countdown")
+            gap.drawer.usesInteractiveEvents = false
+            gap.status.button = NSStatusItem.Button()
+            gap.checkPermission()
+            guard gap.openAfterDiscovery == (presses % 2 != 0) else {
+                print("FAIL: shortcut parity lost during tray recovery after", presses, "presses")
+                exit(1)
+            }
+            cancelScan(gap)
+        }
+
         // AppKit may allocate a status item before there is a real button.
         // No app may be hidden until there is a way back to the row.
         let delayed = makeController()
@@ -818,11 +854,20 @@ private extension AppController {
             print("FAIL: a missing tray button was mistaken for an unsupported macOS")
             exit(1)
         }
+        delayed.drawer.usesInteractiveEvents = true
+        delayed.invokeTray(options: false)
+        precondition(delayed.openAfterDiscovery && delayed.phase == .waitingForTray)
         delayed.checkPermission()
         precondition(DispatchQueue.main.pending == 0 && !delayed.setup.isVisible)
         delayed.checkPermission()
         guard case .failure? = delayed.setup.page else { fatalError("No fallback after delayed tray installation") }
+        delayed.invokeTray(options: false)
+        precondition(!delayed.openAfterDiscovery && delayed.setup.isVisible)
+        delayed.invokeTray(options: false)
+        delayed.drawer.usesInteractiveEvents = false
+        precondition(delayed.openAfterDiscovery)
         delayed.setup.onCancel()
+        precondition(!delayed.openAfterDiscovery, "A dismissed retry must not open a row much later")
         delayed.checkPermission()
         precondition(!delayed.setup.isVisible && !delayed.visibility.isFiltering)
         delayed.status.button = NSStatusItem.Button()
@@ -2183,10 +2228,69 @@ private extension AppController {
         print("Open organizer followed iStat launch and paused app exits on simulated macOS 26, 27 and 28.")
     }
 
-    static func testMeterRefresh(defaults: UserDefaults) {
+    static func testLateMeterAllowlist(defaults: UserDefaults) {
+        let host = NSRunningApplication("com.apple.MenuBarAgent", 713000)
+        let owner = NSRunningApplication("test.reader", 713001)
+        let item = MenuItemRef(bundleID: owner.bundleIdentifier!, pid: owner.processIdentifier,
+                               identifier: "reader", originalOwner: owner)
+        for organize in [true, false] {
+            NSRunningApplication.running = [host, owner]
+            MenuAccess.visible = [item]
+            MenuItems.meters = []
+            TBMenuVisibility.requests = []
+            let app = AppController(defaults: defaults)
+            defer {
+                app.visibility.restore()
+                app.organizer?.close()
+                NSRunningApplication.running = []
+                MenuAccess.visible = []
+                MenuItems.meters = []
+                TBMenuVisibility.requests = nil
+            }
+            func drain() {
+                for _ in 0..<8 {
+                    app.rescan?.perform()
+                    DispatchQueue.main.runPendingReads()
+                    if app.rescan == nil && DispatchQueue.main.pending == 0 { return }
+                }
+                fatalError("Unbounded refresh for a locked meter")
+            }
+            app.lastHost = host.processIdentifier
+            app.catalog = [item]
+            app.recentOwners = app.currentOwners()
+            app.applySelection()
+            drain()
+            if organize { app.showOrganizer(); drain() }
+            // KVO can report the helper before a URL or an ordinary app
+            // appears. A different helper may then reuse the very same PID.
+            for suffix in ["cpu", "gpu"] {
+                let id = "com.bjango.istatmenus." + suffix
+                let helper = NSRunningApplication(id, 713002)
+                let count = TBMenuVisibility.requests!.count
+                NSRunningApplication.running = [host, owner, helper]
+                MenuItems.meters = [MenuItemRef(bundleID: id, pid: helper.processIdentifier,
+                                                identifier: suffix, originalOwner: helper)]
+                app.appsChanged()
+                drain()
+                app.appsChanged()
+                drain()
+                guard TBMenuVisibility.requests!.last!.contains(id) else {
+                    print("FAIL: a new meter with no bundle URL stayed hidden", suffix, organize)
+                    exit(1)
+                }
+                precondition(TBMenuVisibility.requests!.count == count + 1 && app.managedHidden == [item.bundleID])
+                if organize {
+                    precondition(app.organizer!.entries.contains { $0.id == id && !$0.movable && !$0.inDrawer })
+                }
+            }
+        }
+        print("URL-less iStat helpers remained visible across launches and PID reuse.")
+    }
+
+    static func testMeterRefresh(defaults: UserDefaults, meterID: String) {
         let host = NSRunningApplication("com.apple.MenuBarAgent", 711000)
         let owner = NSRunningApplication("test.organizer.reader", 711001)
-        let status = NSRunningApplication("com.bjango.istatmenus.status", 711002)
+        let status = NSRunningApplication(meterID, 711002)
         let app = MenuItemRef(bundleID: owner.bundleIdentifier!, pid: owner.processIdentifier,
                               identifier: "reader", originalOwner: owner)
         let meter = MenuItemRef(bundleID: status.bundleIdentifier!, pid: status.processIdentifier,
@@ -2354,6 +2458,10 @@ private extension AppController {
             print("FAIL: workspace omission discarded a verified, directly resolvable launch")
             exit(1)
         }
+        guard TBMenuVisibility.requests?.last?.contains(meterID) == true else {
+            print("FAIL: verified iStat entry locked in organizer but omitted from host filter", meterID)
+            exit(1)
+        }
         NSWorkspace.shared.omittedPID = nil
 
         // A workspace notification can race the PID lookup during a
@@ -2429,7 +2537,7 @@ private extension AppController {
         precondition(pendingAtExit.isCancelled && controller.meterRetry == nil)
         pendingAtExit.perform()
         precondition(MenuItems.meterReads == readsAtExit && meterCount() == 0)
-        print("Refresh Icons passed iStat missed reads, stale replies, confirmed removal, relaunch and exit.")
+        print("Refresh Icons passed iStat missed reads, stale replies, confirmed removal, relaunch and exit.", meterID)
     }
 
     static func testHostedAndMirror(defaults: UserDefaults) {

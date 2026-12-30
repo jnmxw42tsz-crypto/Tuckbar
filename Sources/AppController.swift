@@ -586,6 +586,7 @@ final class AppController: NSObject, NSApplicationDelegate {
     private func cancelSetup() {
         guard phase != .exiting else { return }
         if phase == .permission, AXIsProcessTrusted() { start(); return }
+        if phase == .waitingForTray { openAfterDiscovery = false }
         // Closing a setup prompt must leave the sole menu bar entry alive.
         // The permission timer continues to pick up a grant made later.
         if setup.isVisible { setup.dismiss() }
@@ -905,6 +906,13 @@ final class AppController: NSObject, NSApplicationDelegate {
               !showingOptions, NSApp.modalWindow == nil else { return }
         clockClick &+= 1
         ensureButtonVisible()
+        if !options, phase == .waitingForTray, status.button == nil {
+            // Keep the retry prompt available during a long gap. The
+            // shortcut still cancels a request made before it appeared.
+            requestRow(toggle: true)
+            if setup.isVisible { setup.bringForward() }
+            return
+        }
         if setup.isVisible {
             guard setup.isOverview || (!options && promptResolved) else { setup.bringForward(); return }
             setup.dismiss()
@@ -922,10 +930,18 @@ final class AppController: NSObject, NSApplicationDelegate {
             if toggle { drawer.close() }
             return
         }
+        if phase == .waitingForTray, status.button == nil {
+            // The shortcut still works without a button. Keep the last
+            // intent without restarting the tray recovery countdown.
+            openAfterDiscovery = toggle ? !openAfterDiscovery : true
+            return
+        }
         if phase == .permission || phase == .failed || phase == .unsupported || phase == .waitingForTray {
             let requested = toggle ? !openAfterDiscovery : true
             start()
-            if phase == .starting || phase == .filtering { openAfterDiscovery = requested }
+            if phase == .starting || phase == .filtering || phase == .waitingForTray {
+                openAfterDiscovery = requested
+            }
             return
         }
         guard AXIsProcessTrusted() else { setUpAccess(); return }
@@ -1133,6 +1149,7 @@ final class AppController: NSObject, NSApplicationDelegate {
         }
 
         meterOwners = owners
+        visibility.rememberMeters(Set(owners.values.compactMap(\.bundleIdentifier)))
         organizerMeters = organizerMeters.filter { currentMeter($0.value) }
         pendingMeterLaunches.formIntersection(owners.keys)
         pendingMeterLaunches.formUnion(launched)
@@ -1767,7 +1784,8 @@ final class AppController: NSObject, NSApplicationDelegate {
         if organizer?.isVisible == true, !nativeRecoveryBlocked, AXIsProcessTrusted() {
             refreshOrganizerMeters(onlyIfChanged: true)
         }
-        let owners = currentOwners()
+        let running = NSWorkspace.shared.runningApplications
+        let owners = currentOwners(in: running)
         // Scans pause while a row is visible. Remove stale targets now,
         // including relaunches that reused their former process IDs.
         let stale = catalog.filter { !currentOwner(of: $0) }
@@ -1800,7 +1818,10 @@ final class AppController: NSObject, NSApplicationDelegate {
             return
         }
         let hostChanged = menuHost != lastHost
-        guard owners != recentOwners || hostChanged || !expired.isEmpty else { return }
+        // Some meter helpers have no bundle URL. Their identity can also
+        // change without changing the set of running process IDs.
+        visibility.rememberMeters(Set(running.compactMap { $0.isTerminated ? nil : $0.bundleIdentifier }))
+        guard owners != recentOwners || hostChanged || !expired.isEmpty || visibility.needsMeterRefresh else { return }
         if drawer.isVisible && (hostChanged || stale.contains(where: {
             nativeModeEnabled ? nativeSession.hidden.contains($0.bundleID) :
                 !pins.keepsVisible($0.bundleID) && !awaitingButtons.contains($0.bundleID)
@@ -1836,11 +1857,12 @@ final class AppController: NSObject, NSApplicationDelegate {
         queueRefresh()
     }
 
-    private func currentOwners() -> Set<pid_t> {
+    private func currentOwners(in snapshot: [NSRunningApplication]? = nil) -> Set<pid_t> {
+        let running = snapshot ?? NSWorkspace.shared.runningApplications
         if classic != nil {
-            return Set(NSWorkspace.shared.runningApplications.filter(ClassicBar.monitors).map(\.processIdentifier))
+            return Set(running.filter(ClassicBar.monitors).map(\.processIdentifier))
         }
-        return Set(NSWorkspace.shared.runningApplications.compactMap { app in
+        return Set(running.compactMap { app in
             guard let id = app.bundleIdentifier, let kind = app.bundleURL?.pathExtension,
                   kind == "app" || (kind == "xpc" && app.activationPolicy == .accessory && !id.hasPrefix("com.apple."))
             else { return nil }

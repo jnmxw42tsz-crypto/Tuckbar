@@ -247,7 +247,36 @@ private enum TemporaryVisibilityTests {
         check(!filter.isFiltering && filter.hidden.isEmpty && filter.temporaryBundle == nil, "Explicit release")
         check(Host.active.isEmpty && Host.releases == 1, "No stale callback revives a filter after quit")
         testOmittedOwner()
+        testOmittedMeter()
         print("Temporary visibility passed \(checks) checks.")
+    }
+
+    private static func testOmittedMeter() {
+        typealias Host = TBMenuVisibility
+        let meter = "com.bjango.istatmenus.helper", other = "test.removable", target = "test.hidden"
+        let workspace = NSWorkspace.shared
+        workspace.terminated = []
+        workspace.running = [meter, other, target]
+        let filter = Visibility()
+        func apply() {
+            filter.apply([target], keeping: MenuBarPins()) { result in check(result, "Apply succeeded") }
+        }
+        apply()
+        let first = Host.last
+        workspace.running.remove(meter)
+        apply()
+        check(Host.last === first, "An omitted meter cannot interrupt a pending filter")
+        first.reply()
+        workspace.running.remove(other)
+        apply()
+        check(Host.last !== first && Host.last.allowed.contains(meter), "Keep an observed native meter visible")
+        check(Host.last.allowed.isDisjoint(with: [target, other]), "Never remember ordinary apps as meters")
+        Host.last.reply()
+        filter.restore()
+        apply()
+        check(Host.last.allowed.contains(meter), "Retain the exemption across a host restart")
+        Host.last.reply()
+        filter.restore()
     }
 
     private static func testOmittedOwner() {

@@ -27,6 +27,7 @@ final class Visibility {
     private var pending: Request?
     private var timeout: DispatchWorkItem?
     private var baseline: Baseline?
+    private var meterIDs = Set<String>()
     private(set) var hidden: Set<String> = []
 
     var isFiltering: Bool { active != nil }
@@ -73,10 +74,23 @@ final class Visibility {
         requested.intersection(runningBundles(checking: requested))
     }
 
+    // All iStat helpers are exempt, even while relaunching. Remember only
+    // their bundle IDs for this session. No owner or button is retained
+    // here, and an exemption cannot create an organizer entry or a target.
+    func rememberMeters(_ ids: Set<String>) {
+        meterIDs.formUnion(ids.filter(BarPolicy.nativeMeter))
+    }
+
+    var needsMeterRefresh: Bool {
+        guard let allowed = pending?.allowlist ?? activeAllowlist else { return false }
+        return !meterIDs.isSubset(of: allowed)
+    }
+
     func apply(_ requested: Set<String>, keeping pins: MenuBarPins, completion: @escaping (Bool) -> Void) {
         baseline = nil
         let ownID = Bundle.main.bundleIdentifier ?? "local.tuckbar.MenuDrawer"
         let running = Self.runningBundles(checking: requested)
+        rememberMeters(running)
         let plan = pins.filter(requested: requested, running: running, ownID: ownID)
         let targets = plan.hidden
         guard !targets.isEmpty else {
@@ -90,6 +104,7 @@ final class Visibility {
             return
         }
         var allowed = plan.allowed
+        allowed.formUnion(meterIDs)
         allowed.insert(ProcessInfo.processInfo.processName)
         // The newest caller owns the completion, but repeated identical calls
         // must not restart the host operation or extend the original deadline.
