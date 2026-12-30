@@ -59,6 +59,7 @@ final class AppController: NSObject, NSApplicationDelegate {
     private var pausedByUser = false
     private var revision = 0
     private var catalog: [MenuItemRef] = []
+    private var awaitingButtons = Set<String>()
     private var extras: [MenuItemRef] = []
     private var tuckedExtras: [MenuItemRef] = []
     private var clocks: [CGRect] = []
@@ -82,6 +83,7 @@ final class AppController: NSObject, NSApplicationDelegate {
     private var lastHost: pid_t?
     private var followUp: DispatchWorkItem?
     private var followUpDeadline: TimeInterval = 0
+    private var startupCheckDeadline: TimeInterval = 0
     private var recentOwners = Set<pid_t>()
     private var probes = PendingMenuProbes()
     private var placeholderRecovery = PlaceholderRecovery()
@@ -418,8 +420,8 @@ final class AppController: NSObject, NSApplicationDelegate {
             self.readReleasedBar(confirming: confirming) { [weak self] snapshot, deferred in
                 guard let self, self.revision == token else { return }
                 if !AXIsProcessTrusted() { self.setUpAccess(); return }
-                let retained = self.nativeModeEnabled ? deferred.union(self.nativeSession.hidden) : deferred
-                let updates = snapshot.inventory.updating(self.activeCatalog, hidden: retained, confirming: confirming)
+                let updates = self.selectionUpdate(snapshot.inventory, previous: self.activeCatalog,
+                                                   deferred: deferred, confirming: confirming)
                 let empty = snapshot.inventory.items.isEmpty
                 let transient = self.appListGeneration != generation || !snapshot.inventory.live ||
                     !updates.confirm.isEmpty || empty
@@ -440,6 +442,9 @@ final class AppController: NSObject, NSApplicationDelegate {
                 self.clocks = snapshot.clocks
                 if !snapshot.buttons.isEmpty { self.buttons = snapshot.buttons }
                 self.applySelection()
+                // A button can become usable without changing its host
+                // group. Give an incomplete startup one later pass.
+                self.startupCheckDeadline = self.awaitingButtons.isEmpty ? 0 : ProcessInfo.processInfo.systemUptime + 8
                 self.scheduleFollowUp()
             }
         }
@@ -614,6 +619,18 @@ final class AppController: NSObject, NSApplicationDelegate {
         BarInventory(items: inventory.items.filter(currentOwner), slots: inventory.slots, live: inventory.live)
     }
 
+    // Only a committed filter explains missing slots. A cached group from
+    // an earlier retry, a paused organizer or a deferred owner read cannot.
+    private func selectionUpdate(_ inventory: BarInventory<MenuItemRef>, previous: [MenuItemRef],
+                                 deferred: Set<String>, retaining: Set<String> = [],
+                                 confirming: BarInventory<MenuItemRef>.Confirmations) -> BarInventory<MenuItemRef>.Update {
+        let hidden = managedHidden
+        let update = inventory.updating(previous, hidden: hidden, retaining: retaining.union(deferred),
+                                        confirming: confirming) { NSRunningApplication(processIdentifier: $0)?.bundleIdentifier }
+        awaitingButtons = update.incompleteBundles.union(deferred.subtracting(hidden))
+        return update
+    }
+
     // A hidden custom Control Center group loses its click target. Keep the
     // raw snapshot for visibility checks, including the first layout pass.
     // The overview and drawer must offer the same usable system controls.
@@ -630,7 +647,7 @@ final class AppController: NSObject, NSApplicationDelegate {
         // An explicit release can fail before reaching the preference store.
         // Preserve access to each recorded hidden item until release succeeds.
         if nativeModeEnabled { return activeCatalog.filter { nativeSession.hidden.contains($0.bundleID) } }
-        return activeCatalog.filter { !pins.keepsVisible($0.bundleID) }
+        return activeCatalog.filter { !pins.keepsVisible($0.bundleID) && !awaitingButtons.contains($0.bundleID) }
     }
 
     private func watchHiddenItems() {
@@ -677,6 +694,7 @@ final class AppController: NSObject, NSApplicationDelegate {
         followUp?.cancel()
         followUp = nil
         followUpDeadline = 0
+        startupCheckDeadline = 0
         probes.retain([])
         missingPins.removeAll()
         siblingCheckDue = false
@@ -751,7 +769,10 @@ final class AppController: NSObject, NSApplicationDelegate {
         transition(to: .filtering)
         tuckedExtras = []
         nativeTemporaryID = nil
-        let selection = NativeSelection(items: activeCatalog, pins: pins)
+        // Keep incomplete helpers in the evidence for shared switches.
+        // These temporary exclusions never change saved user choices.
+        let visible = MenuBarPins(saved: Array(pins.identifiers.union(awaitingButtons)))
+        let selection = NativeSelection(items: activeCatalog, pins: visible, awaitingButtons: awaitingButtons)
         do {
             try nativeSession.apply(selection.desired, owners: selection.owners)
             nativeHintText = nil
@@ -776,7 +797,6 @@ final class AppController: NSObject, NSApplicationDelegate {
     // journal stays intact. Only an explicit retry, reauthorization, pause
     // or a later launch can run recovery.
     private func enterRecovery() {
-        pausedByUser = false
         openAfterDiscovery = false
         transition(to: .paused)
         stopTracking()
@@ -1134,7 +1154,7 @@ final class AppController: NSObject, NSApplicationDelegate {
         let current = activeCatalog
         var unavailable = Set<String>()
         if nativeModeEnabled {
-            let candidates = NativeSelection(items: current, pins: MenuBarPins())
+            let candidates = NativeSelection(items: current, pins: MenuBarPins(), awaitingButtons: awaitingButtons)
             let usable = (try? nativeSession.availableForOrganizer(owners: candidates.owners)) ?? []
             unavailable = Set(current.map(\.bundleID)).subtracting(usable)
             // A saved pin for an enclosing app protects its helper even
@@ -1154,7 +1174,8 @@ final class AppController: NSObject, NSApplicationDelegate {
         return OrganizerPolicy.entries(catalog: current + meters, extras: extras + tuckedExtras,
                                        inDrawer: displayed, pins: pins,
                                        mode: mode, native: nativeModeEnabled,
-                                       paused: phase == .paused, unavailable: unavailable)
+                                       paused: phase == .paused, unavailable: unavailable,
+                                       awaitingButtons: awaitingButtons)
     }
 
     private func updateOrganizer() {
@@ -1178,7 +1199,8 @@ final class AppController: NSObject, NSApplicationDelegate {
         if toDrawer, nativeModeEnabled {
             // An explicit retry can be meaningful even when the user had
             // never pinned this app. Verify the proposed, unpinned state.
-            guard let owner = NativeSelection(items: activeCatalog, pins: proposed).owners[id] else {
+            let selection = NativeSelection(items: activeCatalog, pins: proposed, awaitingButtons: awaitingButtons)
+            guard let owner = selection.owners[id] else {
                 updateOrganizer()
                 return
             }
@@ -1263,7 +1285,7 @@ final class AppController: NSObject, NSApplicationDelegate {
         guard nativeModeEnabled else { return true }
         // A second copy or a newly discovered helper can turn a formerly
         // independent switch into an app-wide one during the reveal.
-        let owners = NativeSelection(items: current, pins: pins).owners
+        let owners = NativeSelection(items: current, pins: pins, awaitingButtons: awaitingButtons).owners
         guard let owner = nativeSession.singleOwner(for: item.bundleID),
               owners[item.bundleID] == owner else { return false }
         guard owners.values.filter({ $0.lowercased() == owner.lowercased() }).count == 1 else { return false }
@@ -1759,6 +1781,7 @@ final class AppController: NSObject, NSApplicationDelegate {
         let work = DispatchWorkItem { [weak self] in
             guard let self, self.followUpDeadline == scheduled else { return }
             self.followUp = nil
+            if scheduled >= self.startupCheckDeadline { self.startupCheckDeadline = 0 }
             guard self.phase != .exiting, self.phase != .paused, self.phase != .permission else { return }
             self.queueRefresh()
         }
@@ -1890,12 +1913,23 @@ final class AppController: NSObject, NSApplicationDelegate {
     }
 
     private func readReleasedBar(confirming: BarInventory<MenuItemRef>.Confirmations,
+                                 verifyingEmpty owners: [pid_t: String] = [:],
                                  _ receive: @escaping @MainActor (BarSnapshot, Set<String>) -> Void) {
         let check = visibleOwnerCheck(activeCatalog, confirming: confirming)
         MenuAccess.read({
             var snapshot = MenuAccess.snapshot()
             let result = check.apply(snapshot.inventory)
             snapshot.inventory = result.inventory
+            // Tuckbar alone can make the host live before a temporary release
+            // has reached every owner. Require an explicit, stable empty list
+            // from those apps as well before dropping the entire drawer.
+            if !owners.isEmpty, snapshot.inventory.live, snapshot.inventory.items.isEmpty {
+                guard snapshot.inventory.slots.isEmpty,
+                      MenuItems.supplementaryReading(for: owners, skipping: [], budget: 0.1,
+                                                     requireComplete: true)?.isEmpty == true else {
+                    return (snapshot, result.deferred.union(owners.values))
+                }
+            }
             return (snapshot, result.deferred)
         }) { [weak self] snapshot, deferred in
             guard let self else { return }
@@ -1956,7 +1990,9 @@ final class AppController: NSObject, NSApplicationDelegate {
         let recovery = placeholderRecovery
         let excluded = pins.identifiers.union(managedHidden).union(existing.map(\.bundleID))
         let lastAttempt = scanRetries >= 2
-        let visible = visibleOwnerCheck(existing.filter { pins.keepsVisible($0.bundleID) }, confirming: confirmation)
+        let visible = visibleOwnerCheck(existing.filter {
+            pins.keepsVisible($0.bundleID) || awaitingButtons.contains($0.bundleID)
+        }, confirming: confirmation)
         MenuAccess.read({
             let (host, placeholders) = MenuItems.withSnapshot {
                 (MenuAccess.inventory(), MenuItems.placeholderOnlyOwners())
@@ -1965,7 +2001,7 @@ final class AppController: NSObject, NSApplicationDelegate {
             let skip = known.union(seen)
             // A partial host group still used this launch's current turn.
             // Defer its next look instead of polling it in a tight loop.
-            var checked = pending.filter { seen.contains($0.pid) }
+            var checked = pending.filter { skip.contains($0.pid) }
             var extras: [MenuItemRef] = []
             let deadline = ProcessInfo.processInfo.systemUptime + 0.45
             for request in pending where !skip.contains(request.pid) {
@@ -2011,16 +2047,9 @@ final class AppController: NSObject, NSApplicationDelegate {
             // omit them even before filtering, especially during launch bursts.
             // Keep them until we commit this batch or the owner exits.
             let retained = Set(previous.filter { $0.isSupplementary && !self.pins.keepsVisible($0.bundleID) }
-                .map(\.bundleID))
-            let update = inventory.updating(previous, hidden: self.managedHidden.union(retained).union(deferred),
-                                            confirming: self.confirmation)
-            // Retire a launch probe only after adopting its buttons. A
-            // partial first row may never trigger another host notification.
-            for item in update.items {
-                self.probes.discovered(pid: item.pid, bundleID: item.bundleID)
-            }
-            self.probes.completed(checked)
-            if let deadline = self.probes.nextDeadline { self.scheduleFollowUp(at: deadline) }
+                .map(\.bundleID)).subtracting(self.awaitingButtons)
+            let update = self.selectionUpdate(inventory, previous: previous, deferred: deferred,
+                                              retaining: retained, confirming: self.confirmation)
             self.catalog = update.items
             self.confirmation = update.confirm
             ItemPresentation.prime(self.catalog)
@@ -2030,12 +2059,27 @@ final class AppController: NSObject, NSApplicationDelegate {
             let changed = self.appListGeneration != generation
             let partial = update.unresolved || !update.confirm.isEmpty
             let retry = (partial || changed) && self.scanRetries < 2
+            // Retire probes only when committing a complete group. A
+            // sibling can appear between the initial read and its retry.
+            if !retry {
+                for item in update.items where !self.awaitingButtons.contains(item.bundleID) {
+                    self.probes.discovered(pid: item.pid, bundleID: item.bundleID)
+                }
+            }
+            self.probes.completed(checked)
+            if let deadline = self.probes.nextDeadline { self.scheduleFollowUp(at: deadline) }
             self.refreshNeeded = changed || retry
             if retry {
                 self.scanRetries += 1
                 return
             }
             self.scanRetries = 0
+            // Share the timer with launches without extending the
+            // original deadline, even when every read stays partial.
+            if self.awaitingButtons.isEmpty { self.startupCheckDeadline = 0 }
+            if self.startupCheckDeadline > ProcessInfo.processInfo.systemUptime {
+                self.scheduleFollowUp(at: self.startupCheckDeadline)
+            }
             if self.nativeModeEnabled ||
                 self.concealedBundles.intersection(Set(NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier))) != self.visibility.hidden {
                 self.applySelection()
@@ -2110,9 +2154,10 @@ final class AppController: NSObject, NSApplicationDelegate {
                   self.appListGeneration == generation, self.menuHost == host, self.lastHost == host,
                   self.phase == .ready, self.visibility.isFiltering, !self.drawer.isVisible, AXIsProcessTrusted(),
                   BarPolicy.recentClick(time, now: ProcessInfo.processInfo.systemUptime) else { return }
+            let committed = self.chosenItems.filter { self.visibility.hidden.contains($0.bundleID) }
             self.transition(to: .clock)
             self.visibility.restore()
-            self.observeReleasedBar(self.revision)
+            self.observeReleasedBar(self.revision, released: Dictionary(grouping: committed, by: \.bundleID))
             self.checkClockExit(self.revision, until: .now() + 3)
         }
     }
@@ -2147,20 +2192,32 @@ final class AppController: NSObject, NSApplicationDelegate {
 
     // Take advantage of a naturally visible bar to retire controls removed
     // by a still-running app. Never reveal icons just to check for removal.
-    private func observeReleasedBar(_ token: Int, confirming: BarInventory<MenuItemRef>.Confirmations = [:]) {
+    private func observeReleasedBar(_ token: Int, released: [String: [MenuItemRef]],
+                                    confirming: BarInventory<MenuItemRef>.Confirmations = [:]) {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.48) { [weak self] in
             guard let self, self.revision == token, self.phase == .clock else { return }
-            self.readReleasedBar(confirming: confirming) { [weak self] snapshot, deferred in
-                guard let self, self.revision == token, self.phase == .clock,
-                      snapshot.inventory.live else { return }
-                let update = snapshot.inventory.updating(self.activeCatalog, hidden: deferred, confirming: confirming)
-                if !snapshot.inventory.items.isEmpty || self.catalog.isEmpty {
-                    self.catalog = update.items
-                    ItemPresentation.prime(self.catalog)
+            let owners = Dictionary(self.activeCatalog.map { ($0.pid, $0.bundleID) },
+                                    uniquingKeysWith: { first, _ in first })
+            self.readReleasedBar(confirming: confirming, verifyingEmpty: owners) { [weak self] snapshot, deferred in
+                guard let self, self.revision == token, self.phase == .clock, self.lastHost != nil,
+                      self.menuHost == self.lastHost, AXIsProcessTrusted(), snapshot.inventory.live else { return }
+                let update = self.selectionUpdate(snapshot.inventory, previous: self.activeCatalog,
+                                                  deferred: deferred, confirming: confirming)
+                // One missing or inconclusive reading must not unhide an
+                // existing group. A new launch or extra slot still needs
+                // complete evidence before joining the filter.
+                for (id, group) in released where self.awaitingButtons.contains(id) && group.allSatisfy(self.currentOwner) {
+                    let running = NSRunningApplication.runningApplications(withBundleIdentifier: id)
+                    if running.allSatisfy({ app in
+                        let pid = app.processIdentifier
+                        return group.filter { $0.pid == pid }.count >= max(1, snapshot.inventory.slots[pid, default: 0])
+                    }) { self.awaitingButtons.remove(id) }
                 }
+                self.catalog = update.items
+                ItemPresentation.prime(self.catalog)
                 if !snapshot.clocks.isEmpty { self.extras = snapshot.system }
                 if !update.confirm.isEmpty && confirming.isEmpty {
-                    self.observeReleasedBar(token, confirming: update.confirm)
+                    self.observeReleasedBar(token, released: released, confirming: update.confirm)
                 }
             }
         }
@@ -2172,8 +2229,9 @@ final class AppController: NSObject, NSApplicationDelegate {
         barChanges.stop()
         stopTracking(keepDivider: keepDivider)
         visibility.restore()
-        guard restoreNative(bestEffort: false) else { enterRecovery(); return }
+        // Keep the user's request even if releasing a switch needs a retry.
         pausedByUser = true
+        guard restoreNative(bestEffort: false) else { enterRecovery(); return }
         drawer.close()
         updateOrganizer()
         updateOverview()
@@ -2181,7 +2239,10 @@ final class AppController: NSObject, NSApplicationDelegate {
     }
 
     @objc private func togglePause() {
-        if phase == .paused || pausedByUser {
+        if nativeRecoveryBlocked {
+            // Retry Recovery has the same menu action as Resume Hiding.
+            start()
+        } else if phase == .paused || pausedByUser {
             pausedByUser = false
             start()
         } else {

@@ -48,6 +48,19 @@ private final class TBMenuVisibility {
     func invalidate() { precondition(Self.requests != nil) }
 }
 
+// A failed explicit restore reports the error without opening a real window.
+private final class NSAlert {
+    static var warnings = 0
+    init(error: Error? = nil) { precondition(error == nil) }
+    var messageText = ""
+    var informativeText = ""
+    func addButton(withTitle title: String) {}
+    func runModal() {
+        precondition(messageText == "Couldn’t restore macOS native hiding")
+        Self.warnings += 1
+    }
+}
+
 private final class NativeSwitchAccess {
     struct AccessError: Error { let guaranteesNoWrite: Bool }
     init(defaults: UserDefaults) { fatalError("Expected an injected session") }
@@ -271,6 +284,7 @@ private enum MenuAccess {
     static var visible = [MenuItemRef]()
     static var scans = 0
     static var slotOverride: [pid_t: Int]?
+    static var live = true
     @MainActor static var beforeReply: (() -> Void)?
     @MainActor static func read<T>(_ operation: @escaping () -> T, then completion: @escaping @MainActor (T) -> Void) {
         let result = operation()
@@ -286,7 +300,7 @@ private enum MenuAccess {
     static func inventory() -> BarInventory<MenuItemRef> {
         scans += 1
         let slots = slotOverride ?? Dictionary(grouping: visible, by: \.pid).mapValues(\.count)
-        return BarInventory(items: visible, slots: slots, live: true)
+        return BarInventory(items: visible, slots: slots, live: live)
     }
     static func snapshot() -> BarSnapshot { BarSnapshot(inventory: inventory()) }
 }
@@ -418,6 +432,11 @@ private extension AppController {
         func nextRead() {
             precondition(reads.count == 1)
             reads.removeFirst()()
+        }
+        func clockRead(confirming: Bool) {
+            // Skip the independent cursor timer between the two reads.
+            precondition(reads.count == 2)
+            reads.remove(at: confirming ? 1 : 0)()
         }
         func runPendingReads() {
             let batch = reads
@@ -659,6 +678,8 @@ private extension AppController {
         precondition(app.phase == .permission && app.setup.isVisible && !app.setup.isOverview)
         NSApp.trusted = true
         app.setup.onCancel()
+        precondition(app.phase == .paused && !app.setup.isVisible && !app.nativeRecoveryBlocked)
+        app.togglePause()
         precondition(app.phase == .starting && !app.setup.isVisible)
         app.showOverview()
         cancelScan(app)
@@ -820,6 +841,61 @@ private extension AppController {
         clock.applicationWillTerminate(quit)
         DispatchQueue.main.runPendingReads()
         precondition(clock.phase == .exiting && DispatchQueue.main.pending == 0)
+        // Tuckbar can be the sole remaining live button. Only two complete
+        // host and owner reads may retire the last item of a running app.
+        enum ClockResult: CaseIterable {
+            case removed, firstUnanswered, unanswered, stillPresent, placeholder, replacedHost, returned, wake
+            case interrupted, inactive, secondSlot, relaunch, peer
+        }
+        for result in ClockResult.allCases {
+            let probe = filtered()
+            probe.clocks = clock.clocks
+            probe.handleClockClick(at: clockPoint, time: ProcessInfo.processInfo.systemUptime)
+            precondition(probe.phase == .clock)
+            MenuAccess.visible = []
+            MenuItems.extrasReply = result == .firstUnanswered ? nil : []
+            DispatchQueue.main.clockRead(confirming: false)
+            precondition(probe.catalog.count == 1)
+            switch result {
+            case .removed, .interrupted: break
+            case .inactive: MenuAccess.live = false
+            case .secondSlot:
+                MenuAccess.visible = [item]
+                MenuAccess.slotOverride = [item.pid: 2]
+            case .relaunch:
+                NSRunningApplication.running = [host, NSRunningApplication(item.bundleID, item.pid)]
+                MenuAccess.slotOverride = [item.pid: 1]
+            case .peer:
+                let peer = NSRunningApplication(item.bundleID, 716003)
+                NSRunningApplication.running.append(peer)
+                MenuAccess.visible = [item]
+                MenuAccess.slotOverride = [item.pid: 1, peer.processIdentifier: 1]
+            case .firstUnanswered: precondition(DispatchQueue.main.pending == 1)
+            case .unanswered: MenuItems.extrasReply = nil
+            case .stillPresent: MenuItems.extrasReply = [item]
+            case .placeholder: MenuAccess.slotOverride = [item.pid: 1]
+            case .replacedHost: NSRunningApplication.running = [owner]
+            case .returned: MenuAccess.visible = [item]
+            case .wake: MenuAccess.beforeReply = { probe.layoutChanged() }
+            }
+            if result != .firstUnanswered && result != .interrupted {
+                DispatchQueue.main.clockRead(confirming: true)
+            }
+            probe.handleClockClick(at: .zero, time: ProcessInfo.processInfo.systemUptime)
+            let incomplete = [.secondSlot, .relaunch, .peer].contains(result)
+            let visible = result == .removed || incomplete
+            precondition(probe.awaitingButtons.contains(item.bundleID) == incomplete)
+            precondition(probe.catalog.isEmpty == (result == .removed || result == .relaunch))
+            precondition(probe.visibility.isFiltering != visible && probe.badges.watched.isEmpty == visible)
+            precondition(probe.visibility.hidden.isEmpty == visible)
+            probe.applicationWillTerminate(quit)
+            DispatchQueue.main.runPendingReads()
+            NSRunningApplication.running = [owner, host]
+            MenuAccess.slotOverride = nil
+            MenuAccess.live = true
+            MenuAccess.visible = []
+            MenuItems.extrasReply = []
+        }
         MenuItems.clockTarget = nil
         NSRunningApplication.running = [owner]
         let paused = makeController()
@@ -868,6 +944,133 @@ private extension AppController {
         quitting.showOverview()
         NSApp.expectQuit(quitting.setup.onQuit)
         print("Overview, pending row, menu bar recovery, setup dismissal and explicit quit passed offscreen.")
+    }
+
+    static func testIncompleteGroups(defaults: UserDefaults, root: URL,
+                                     owner: (String, pid_t) throws -> MenuItemRef) throws {
+        defer {
+            defaults.removeObject(forKey: nativeModeKey)
+            NSRunningApplication.running = []
+            MenuAccess.slotOverride = nil
+            MenuAccess.visible = []
+            MenuAccess.live = true
+            TBMenuVisibility.requests = nil
+        }
+        // A pre-existing app has no launch probe. Its second button
+        // can become usable without changing the outer host group.
+        for resolves in [true, false] {
+            defaults.set(false, forKey: nativeModeKey)
+            TBMenuVisibility.requests = []
+            NSRunningApplication.running = [NSRunningApplication("com.apple.MenuBarAgent", 705000)]
+            let a = try owner("test.staged", 705001)
+            MenuAccess.visible = [a]
+            MenuAccess.slotOverride = [a.pid: 2]
+            let app = AppController(defaults: defaults)
+            app.status = NSStatusItem()
+            app.nativeSession = NativeSession(journalURL: root.appendingPathComponent("staged/undo.json"),
+                                              read: { fatalError() }, replace: { _, _ in fatalError() })
+            app.start()
+            for _ in 0..<3 { DispatchQueue.main.nextRead() }
+            func runFollowUp() {
+                app.followUp!.perform()
+                for _ in 0..<3 {
+                    guard let work = app.rescan else { break }
+                    work.perform()
+                    DispatchQueue.main.nextRead()
+                }
+                DispatchQueue.main.runPendingReads()
+            }
+            let firstDeadline = app.followUpDeadline
+            runFollowUp()
+            guard app.managedHidden.isEmpty, app.followUp != nil, app.followUpDeadline > firstDeadline + 4 else {
+                print("FAIL: no later check for a partially readable app already running at startup")
+                exit(1)
+            }
+            if resolves {
+                MenuAccess.visible.append(MenuItemRef(bundleID: a.bundleID, pid: a.pid, identifier: "late",
+                                                      originalOwner: a.originalOwner))
+            }
+            runFollowUp()
+            precondition(app.managedHidden == (resolves ? [a.bundleID] : []))
+            precondition(app.followUp == nil && app.rescan == nil && !app.refreshNeeded, "No endless startup retries")
+            app.togglePause()
+        }
+        for native in [false, true] {
+            defaults.set(native, forKey: nativeModeKey)
+            TBMenuVisibility.requests = native ? nil : []
+            NSRunningApplication.running = [NSRunningApplication("com.apple.MenuBarAgent", 705000)]
+            let a = try owner("test.staged", 705001)
+            let b = MenuItemRef(bundleID: a.bundleID, pid: a.pid, identifier: "second", originalOwner: a.originalOwner)
+            let c = try owner("test.ready", 705002)
+            let store = SwitchStore([a.bundleID, c.bundleID])
+            let app = AppController(defaults: defaults)
+            app.status = NSStatusItem()
+            app.nativeSession = NativeSession(journalURL: root.appendingPathComponent("staged/undo.json"),
+                                              read: { store.data }, replace: store.replace)
+            func verify(_ hidden: Set<String>, writes: Int) {
+                precondition(app.phase == .ready && app.managedHidden == hidden && app.pins.saved.isEmpty)
+                precondition(Set(app.chosenItems.map(\.bundleID)) == hidden && Set(app.badges.watched) == hidden)
+                if native { store.verify(hidden: hidden, writes: writes) }
+                else { DispatchQueue.main.runPendingReads() }
+            }
+            func scan() { app.scanNewButtons(token: app.revision, generation: app.appListGeneration) }
+
+            // A has one button when C starts. A second slot then appears
+            // and is still unreadable when the retry budget runs out.
+            MenuAccess.visible = [a]
+            MenuAccess.slotOverride = [a.pid: 1, c.pid: 1]
+            app.start()
+            DispatchQueue.main.nextRead()
+            precondition(app.catalog.count == 1 && app.managedHidden.isEmpty)
+            MenuAccess.visible = [a, c]
+            MenuAccess.slotOverride = [a.pid: 2, c.pid: 1]
+            for _ in 0..<2 { DispatchQueue.main.nextRead() }
+            verify([c.bundleID], writes: 1)
+            if !native { precondition(TBMenuVisibility.requests?.last?.contains(a.bundleID) == true) }
+            guard let waiting = app.organizerEntries().first(where: { $0.id == a.bundleID }),
+                  !waiting.inDrawer, !waiting.movable, waiting.note == "Waiting for icons · ⌘R to retry" else {
+                print("FAIL The organizer offered an ineffective move or hid why the button was still visible")
+                exit(1)
+            }
+
+            // A timed-out read must not release C or hide A.
+            MenuAccess.visible = [a, b]
+            MenuAccess.slotOverride = [a.pid: 2]
+            MenuAccess.live = false
+            for _ in 0..<3 { scan() }
+            verify([c.bundleID], writes: 1)
+            MenuAccess.live = true
+            scan()
+            let both: Set<String> = [a.bundleID, c.bundleID]
+            verify(both, writes: 2)
+            let ready = app.organizerEntries().first { $0.id == a.bundleID }
+            precondition(ready?.inDrawer == true && ready?.movable == true && ready?.note == nil)
+            MenuAccess.visible = [a]
+            scan()
+            verify(both, writes: 2)
+            precondition(app.chosenItems.count == 3)
+
+            // Resume starts with the same handles, but no committed filter.
+            app.togglePause()
+            MenuAccess.visible = [a, c]
+            MenuAccess.slotOverride = [a.pid: 3, c.pid: 1]
+            app.togglePause()
+            for _ in 0..<3 { DispatchQueue.main.nextRead() }
+            verify([c.bundleID], writes: 4)
+            if !native {
+                let peer = try owner(a.bundleID, 705003)
+                MenuAccess.visible = [a, b]
+                MenuAccess.slotOverride = [a.pid: 2, peer.pid: 1]
+                for _ in 0..<3 { scan() }
+                verify([c.bundleID], writes: 4)
+                MenuAccess.visible.append(peer)
+                scan()
+                verify(both, writes: 5)
+                precondition(app.chosenItems.count == 4)
+            }
+            app.togglePause()
+            app.rescan?.cancel()
+        }
     }
 
     static func testVoluntaryPause(defaults: UserDefaults, root: URL) {
@@ -1020,6 +1223,58 @@ private extension AppController {
         print("Recovery passed on simulated macOS 27. No host probes or switch access on 26, 28 or 29.")
     }
 
+    static func testPauseRecovery(defaults: UserDefaults, root: URL, id: String) {
+        enum Recovery { case retry, reauthorize, permission, running }
+        let quit = Notification(name: NSApplication.willTerminateNotification)
+        for action in [Recovery.retry, .reauthorize, .permission, .running] {
+            let app = AppController(defaults: defaults)
+            app.status = NSStatusItem()
+            app.setup.allowPresentation = true
+            app.nativeAccess = NativeSwitchAccess(granted: true)
+            let store = SwitchStore([id])
+            let journal = root.appendingPathComponent("pause-recovery/undo.json")
+            var readable = true
+            app.nativeSession = NativeSession(journalURL: journal, read: {
+                guard readable else { throw CocoaError(.fileReadNoPermission) }
+                return store.data
+            }, replace: store.replace)
+            app.start()
+            DispatchQueue.main.nextRead()
+            store.verify(hidden: [id], writes: 1)
+            readable = false
+            let warnings = NSAlert.warnings
+            if action == .running { app.start() } else { app.togglePause() }
+            precondition(NSAlert.warnings == warnings + (action == .running ? 0 : 1))
+            precondition(app.nativeRecoveryBlocked && app.phase == .paused && !app.barChanges.sampling)
+            // An unsuccessful retry must not lose the original intent either.
+            app.togglePause()
+            precondition(app.nativeRecoveryBlocked && app.phase == .paused)
+            store.verify(hidden: [id], writes: 1)
+            readable = true
+            switch action {
+            case .retry, .running: app.togglePause()
+            case .reauthorize: app.reauthorizeNativeAccess()
+            case .permission:
+                NSApp.trusted = false
+                app.checkPermission()
+                NSApp.trusted = true
+                app.checkPermission()
+            }
+            precondition(!app.nativeRecoveryBlocked && !app.nativeSession.active)
+            store.verify(hidden: [], writes: 2)
+            if action != .running {
+                precondition(app.phase == .paused && app.pausedByUser && !app.barChanges.sampling)
+                precondition(DispatchQueue.main.pending == 0 && app.overviewState().phase == .paused)
+                app.togglePause() // only Resume Hiding can reacquire this switch
+            }
+            precondition(app.phase == .starting && app.barChanges.sampling)
+            DispatchQueue.main.nextRead()
+            store.verify(hidden: [id], writes: 3)
+            app.applicationWillTerminate(quit)
+            store.verify(hidden: [], writes: 4)
+        }
+    }
+
     static func testOrganizer(defaults: UserDefaults, root: URL) throws {
         func owner(_ id: String, _ pid: pid_t) throws -> MenuItemRef {
             let url = root.appendingPathComponent(id + ".app", isDirectory: true)
@@ -1032,6 +1287,7 @@ private extension AppController {
             return MenuItemRef(bundleID: id, pid: pid, identifier: id + ".button", originalOwner: app)
         }
 
+        try testIncompleteGroups(defaults: defaults, root: root, owner: owner)
         let a = "test.organizer.alpha", b = "test.organizer.beta"
         let both: Set<String> = [a, b]
         let store = SwitchStore([a, b])
@@ -1043,6 +1299,7 @@ private extension AppController {
         NSRunningApplication.running = [NSRunningApplication("com.apple.MenuBarAgent", 700001)]
         let first = try owner(a, 700002)
         MenuAccess.visible = [first]
+        testPauseRecovery(defaults: defaults, root: root, id: a)
         controller.readBar()
         DispatchQueue.main.nextRead()
         store.verify(hidden: [a], writes: 1)
@@ -2021,6 +2278,29 @@ private extension AppController {
         let missing = try button("test.no-switch", pid: 720003, in: root)
         let owner = ["bundle": ["_0": parent.bundleID]]
         let child = ["bundle": ["_0": helper.bundleID]]
+        // A second helper's unresolved slot is independent evidence of a
+        // shared owner even while the stored switch still looks singular.
+        let second = try button("test.shared.extra", pid: 720004, in: helpers)
+        for (visible, membership) in [(parent, owner), (helper, child)] {
+            let row: [Any] = [owner, ["location": owner, "menuItemLocations": [membership], "isAllowed": true]]
+            let shared = try PropertyListSerialization.data(fromPropertyList: row, format: .binary, options: 0)
+            let app = AppController(defaults: defaults)
+            app.status = NSStatusItem()
+            app.nativeSession = NativeSession(journalURL: root.appendingPathComponent("incomplete-helper/undo.json"),
+                                              read: { shared }, replace: { _, _ in fatalError("Shared switch changed") })
+            MenuAccess.visible = [visible]
+            MenuAccess.slotOverride = [visible.pid: 1, second.pid: 1]
+            app.start()
+            for _ in 0..<3 { DispatchQueue.main.nextRead() }
+            precondition(app.phase == .ready && app.awaitingButtons.contains(second.bundleID))
+            precondition(app.managedHidden.isEmpty && app.organizerEntries().first?.movable == false)
+            MenuAccess.visible = [visible, second]
+            app.scanNewButtons(token: app.revision, generation: app.appListGeneration)
+            precondition(app.managedHidden.isEmpty && app.awaitingButtons.isEmpty)
+            app.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification))
+            MenuAccess.visible = []
+            MenuAccess.slotOverride = nil
+        }
         let pair: [Any] = [owner, ["location": owner, "menuItemLocations": [owner, child], "isAllowed": true]]
         var data = try PropertyListSerialization.data(fromPropertyList: pair, format: .binary, options: 0)
         var writes = 0

@@ -50,9 +50,11 @@ enum OrganizerPolicyTests {
 
     private static func entries(_ items: [MenuItemRef], extras: [MenuItemRef] = [], drawer: Set<String> = [],
                                 pins: [String] = [], mode: BarMode = .hosted, native: Bool = false,
-                                paused: Bool = false, unavailable: Set<String> = []) -> [IconOrganizer.Entry] {
+                                paused: Bool = false, unavailable: Set<String> = [],
+                                awaiting: Set<String> = []) -> [IconOrganizer.Entry] {
         OrganizerPolicy.entries(catalog: items, extras: extras, inDrawer: drawer, pins: MenuBarPins(saved: pins),
-                                mode: mode, native: native, paused: paused, unavailable: unavailable)
+                                mode: mode, native: native, paused: paused, unavailable: unavailable,
+                                awaitingButtons: awaiting)
     }
 
     private static func testCatalog() {
@@ -121,6 +123,15 @@ enum OrganizerPolicyTests {
             precondition(!pinned.inDrawer && pinned.movable && added.inDrawer && added.movable)
             let pending = entries([app], drawer: selected, pins: [id], mode: mode)[0]
             precondition(pending.inDrawer && !pending.movable && pending.note != nil)
+        }
+        for native in [true, false] {
+            let pending = entries([app], native: native, awaiting: selected)[0]
+            precondition(!pending.inDrawer && !pending.movable &&
+                         pending.note == L("Waiting for icons · ⌘R to retry", "图标尚未就绪 · ⌘R 重试"))
+            let paused = entries([app], native: native, paused: true, awaiting: selected)[0]
+            precondition(paused.inDrawer && paused.movable)
+            let pinned = entries([app], pins: [id], native: native, awaiting: selected)[0]
+            precondition(!pinned.inDrawer && pinned.movable)
         }
         let failedRelease = entries([app], drawer: selected, pins: [id], native: true)[0]
         precondition(failedRelease.inDrawer && failedRelease.movable)

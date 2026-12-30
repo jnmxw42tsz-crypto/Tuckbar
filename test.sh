@@ -78,6 +78,10 @@ xcrun swiftc "${flags[@]}" Sources/StatusGlyph.swift Sources/ItemPresentation.sw
 xcrun swiftc "${flags[@]}" Sources/BarPolicy.swift Sources/BadgeTotal.swift Sources/StatusArtwork.swift \
   Tests/StatusArtworkTests.swift -o "$out/status-artwork"
 "$out/status-artwork"
+cat Sources/LiveArtwork.swift Tests/LiveArtworkTests.swift > "$out/LiveArtwork.swift"
+xcrun swiftc "${flags[@]}" Sources/BadgeTotal.swift Sources/StatusArtwork.swift \
+  "$out/LiveArtwork.swift" -o "$out/live-artwork"
+"$out/live-artwork"
 # Let the test build the same private row content offscreen, without ever
 # showing a panel, changing menu bar items or installing event monitors.
 cat Sources/Drawer.swift Tests/DrawerBadgeTests.swift > "$out/DrawerIntegration.swift"

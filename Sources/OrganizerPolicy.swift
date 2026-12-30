@@ -6,7 +6,7 @@ import Foundation
 enum OrganizerPolicy {
     static func entries(catalog: [MenuItemRef], extras: [MenuItemRef], inDrawer: Set<String>,
                         pins: MenuBarPins, mode: BarMode, native: Bool, paused: Bool,
-                        unavailable: Set<String>) -> [IconOrganizer.Entry] {
+                        unavailable: Set<String>, awaitingButtons: Set<String>) -> [IconOrganizer.Entry] {
         var seen = Set<String>()
         var items = catalog.filter { MenuBarPins.canPin($0.bundleID) && seen.insert($0.bundleID).inserted }
         // Several iStat helpers can publish meters at once. Show one locked
@@ -72,6 +72,10 @@ enum OrganizerPolicy {
             }
             if paused && mode != .unavailable {
                 return entry(selected, note: L("Applies when hiding resumes", "恢复隐藏后生效"))
+            }
+            if mode == .hosted, !selected, !pinned, awaitingButtons.contains(id) {
+                // A move cannot unblock an incomplete app. Refresh can.
+                return entry(false, movable: false, note: L("Waiting for icons · ⌘R to retry", "图标尚未就绪 · ⌘R 重试"))
             }
             if !native && (mode == .hosted || mode == .mirror) && selected == pinned {
                 // An in-flight filter or mirror refresh has not applied

@@ -5,7 +5,8 @@ private struct Extra: OwnerExtra, Equatable {
     let button: Int
     var isSupplementary = true
     var identifier = ""
-    var bundleID: String { "example.\(pid)" }
+    var owner: String?
+    var bundleID: String { owner ?? "example.\(pid)" }
     func sameElement(as other: Extra) -> Bool { pid == other.pid && button == other.button }
 }
 
@@ -85,6 +86,41 @@ enum InventoryTests {
         let waiting = BarInventory(items: [a], slots: [1: 1, 2: 1], live: true)
         check(waiting.updating([], hidden: []).unresolved, "Wait for a second app still publishing its button")
         let halfReady = BarInventory(items: [a, d], slots: [1: 2, 2: 1], live: true)
+        let staged = waiting.updating([], hidden: [])
+        var cached = staged.items
+        for _ in 0..<3 {
+            let scan = halfReady.updating(cached, hidden: [])
+            check(scan.items == [a, d] && scan.incompleteBundles == [a.bundleID] && scan.unresolved,
+                  "A cached first button cannot authorize a new filter when another slot appears")
+            cached = scan.items
+        }
+        let preserved = halfReady.updating(cached, hidden: [], retaining: [a.bundleID])
+        check(preserved.incompleteBundles == [a.bundleID] && preserved.unresolved,
+              "Keeping an extra through a timeout does not prove it is hidden")
+        let concealed = halfReady.updating(cached, hidden: [a.bundleID])
+        check(concealed.incompleteBundles.isEmpty && !concealed.unresolved && concealed.items == cached,
+              "A committed filter can account for missing slots")
+        let interrupted = BarInventory(items: [a], slots: [1: 1], live: false)
+        let stalledRead = interrupted.updating(cached, hidden: [d.bundleID])
+        check(stalledRead.items == cached && stalledRead.incompleteBundles == [a.bundleID],
+              "An interrupted read cannot authorize another bundle or lose a hidden one")
+        let peer = Extra(pid: 3, button: 0, owner: a.bundleID)
+        let shared = BarInventory(items: [a, peer, d], slots: [1: 2, 2: 1, 3: 1], live: true)
+        check(shared.updating([], hidden: []).incompleteBundles == [a.bundleID],
+              "A complete peer PID cannot authorize the partial PID in the same app")
+        let emptyPeer = BarInventory(items: [peer, d], slots: shared.slots, live: true)
+        let blocked = emptyPeer.updating([], hidden: []) { $0 == a.pid ? a.bundleID : nil }
+        check(blocked.incompleteBundles == [a.bundleID], "A PID may still be missing every button")
+        let hiddenPair = none.updating([a, peer, d], hidden: masked)
+        check(hiddenPair.items == [a, peer, d] && hiddenPair.incompleteBundles.isEmpty,
+              "No slots are expected for either already-hidden PID")
+        let pendingPeer = BarInventory<Extra>(items: [], slots: [3: 1], live: true)
+        let newPID = pendingPeer.updating([a, d], hidden: masked) { $0 == peer.pid ? peer.bundleID : nil }
+        check(newPID.incompleteBundles == [a.bundleID] && newPID.items == [a, d],
+              "A new PID with an unreadable slot needs access even when a peer is already hidden")
+        let complete = BarInventory(items: [a, b, peer, d], slots: shared.slots, live: true)
+        check(complete.updating(blocked.items, hidden: []).incompleteBundles.isEmpty,
+              "A full live reading clears the exclusion as soon as every PID is ready")
         var started = [Extra]()
         for _ in 0..<5 {
             let next = halfReady.updating(started, hidden: [])

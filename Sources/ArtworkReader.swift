@@ -8,7 +8,7 @@ enum ArtworkReader {
 
     static func read(_ item: MenuItemRef, previous: Frame?, deadline: DispatchTime,
                      ticket: Progress, allowAlias: Bool, extras: inout [pid_t: [MenuItemRef]],
-                     disputedPixels: (Int) -> Void = { _ in }) -> Frame? {
+                     disputedPixels: (ArtworkDispute) -> Void = { _ in }) -> Frame? {
         func current() -> Bool { !ticket.isCancelled && DispatchTime.now() < deadline }
         func valid(_ element: AXUIElement) -> Bool {
             var pid: pid_t = 0
@@ -42,13 +42,27 @@ enum ArtworkReader {
                   let values, CFArrayGetCount(values) == count else { return nil }
             return values
         }
+        guard current(), let button = MenuItems.artworkButton(item) else { return nil }
+        let id = item.bundleID
+        let acceptsDot = MenuBarPins.liveApps.contains(id)
+        let keys = [kAXTitleAttribute, kAXValueAttribute, kAXDescriptionAttribute, kAXHelpAttribute, "AXStatusLabel"]
+        func readButtonLabels() -> [String] {
+            acceptsDot ? (fields(button, keys) ?? []).compactMap { $0 as? String } : []
+        }
+        // A malformed or conflicting image cannot provide artwork. An
+        // explicit clear on the verified button still applies to its last disk.
+        func rejectImage() {
+            guard current(), acceptsDot else { return }
+            let labels = readButtonLabels()
+            guard current(), !ArtworkMark.permitsAlternateArtwork(after: labels),
+                  ArtworkMark.dot(in: labels, owner: id) == nil else { return }
+            disputedPixels(.dot(nil))
+        }
         func image(_ element: AXUIElement) -> ArtworkPayload? {
-            guard let value = attribute(element, "AXImageData", limit: 1) else { return nil }
-            return ArtworkPayload(value)
+            ArtworkPayload.checked(attribute(element, "AXImageData", limit: 1), onConflict: rejectImage)
         }
 
-        guard current(), let button = MenuItems.artworkButton(item),
-              let direct = image(button),
+        guard let direct = image(button),
               let children = attribute(button, kAXChildrenAttribute, limit: 8) as? [AnyObject] else { return nil }
         var images: [AXUIElement] = []
         for raw in children {
@@ -62,13 +76,11 @@ enum ArtworkReader {
                 images.append(child)
             }
         }
-        guard let payload = ArtworkPayload.resolve(button: direct, imageChildren: images, read: image) else { return nil }
+        guard let payload = ArtworkPayload.resolve(button: direct, imageChildren: images, read: image,
+                                                  onConflict: rejectImage) else { return nil }
         let source = images.first
         let bytes = payload.bytes
-        let id = item.bundleID
-        let acceptsDot = MenuBarPins.liveApps.contains(id)
-        let keys = [kAXTitleAttribute, kAXValueAttribute, kAXDescriptionAttribute, kAXHelpAttribute, "AXStatusLabel"]
-        let buttonLabels = acceptsDot ? (fields(button, keys) ?? []).compactMap { $0 as? String } : []
+        let buttonLabels = readButtonLabels()
         let imageLabels: [String]
         if let source {
             imageLabels = (acceptsDot || BadgeTotal.eligible(id))
@@ -77,7 +89,7 @@ enum ArtworkReader {
             imageLabels = []
         }
         guard current() else { return nil }
-        var disputed: Int?
+        var disputed: ArtworkDispute?
         let frame = Frame(owner: id, data: bytes, buttonLabels: buttonLabels,
                           imageLabels: imageLabels, previous: previous, disputedPixels: { disputed = $0 })
         guard current() else { return nil }

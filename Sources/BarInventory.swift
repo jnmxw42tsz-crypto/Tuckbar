@@ -180,6 +180,9 @@ struct BarInventory<Item: BarMember> {
         let items: [Item]
         let confirm: Confirmations
         let unresolved: Bool
+        // A retained handle can preserve order without proving the whole
+        // app is ready for a new bundle-wide filter or native switch.
+        let incompleteBundles: Set<String>
     }
 
     /// The host and the owning process can expose two representations of
@@ -259,16 +262,22 @@ struct BarInventory<Item: BarMember> {
     /// The caller drops terminated processes first. Missing slots in a
     /// concealed application are expected. Shrinking a visible group needs
     /// two complete, consistent reads to survive Space and display changes.
-    func updating(_ previous: [Item], hidden: Set<String>, confirming: Confirmations = [:]) -> Update {
+    func updating(_ previous: [Item], hidden: Set<String>, retaining: Set<String> = [],
+                  confirming: Confirmations = [:], bundleForPID: (pid_t) -> String? = { _ in nil }) -> Update {
         let old = Dictionary(grouping: previous, by: \.pid)
         let fresh = Dictionary(grouping: items, by: \.pid)
         var confirm = Confirmations()
         var keep = Set<pid_t>()
         var unresolved = !live
+        var incomplete = Set<String>()
+        let preserved = hidden.union(retaining)
         for (pid, count) in slots where (fresh[pid]?.count ?? 0) < count {
             if let bundle = old[pid]?.first?.bundleID, hidden.contains(bundle) { continue }
-            // The visibility filter works per app. On a new owner, even
-            // one partial row would hide siblings we cannot yet open.
+            // Even a PID with zero readable buttons can share an app's
+            // bundle ID with another PID whose buttons are all ready.
+            if let id = fresh[pid]?.first?.bundleID ?? old[pid]?.first?.bundleID ?? bundleForPID(pid) {
+                incomplete.insert(id)
+            }
             if old[pid] == nil { keep.insert(pid) }
             unresolved = true
         }
@@ -277,10 +286,11 @@ struct BarInventory<Item: BarMember> {
             let expected = slots[pid] ?? 0
             guard count < group.count || count < expected else { continue }
             let observed = fresh[pid] ?? []
-            if !live || count < expected || hidden.contains(group[0].bundleID) {
+            if !live || count < expected || preserved.contains(group[0].bundleID) {
                 keep.insert(pid)
             } else if confirming[pid]?.confirms(original: group, survivors: observed) != true {
                 confirm[pid] = Removal(original: group, survivors: observed)
+                incomplete.insert(group[0].bundleID)
                 keep.insert(pid)
             }
         }
@@ -294,7 +304,7 @@ struct BarInventory<Item: BarMember> {
                 ordered.append(item)
             } else if let index = remaining.firstIndex(where: { item.sameElement(as: $0) }) {
                 ordered.append(remaining.remove(at: index))
-            } else if hidden.contains(item.bundleID), let replacement = remaining.firstIndex(where: { candidate in
+            } else if preserved.contains(item.bundleID), let replacement = remaining.firstIndex(where: { candidate in
                 // Reserve every exact match for its original slot before
                 // filling a gap with a new alias from the same owner.
                 candidate.pid == item.pid && candidate.bundleID == item.bundleID &&
@@ -303,6 +313,8 @@ struct BarInventory<Item: BarMember> {
                 ordered.append(remaining.remove(at: replacement))
             }
         }
-        return Update(items: ordered + remaining, confirm: confirm, unresolved: unresolved)
+        let updated = ordered + remaining
+        if !live { incomplete.formUnion(updated.map(\.bundleID).filter { !hidden.contains($0) }) }
+        return Update(items: updated, confirm: confirm, unresolved: unresolved, incompleteBundles: incomplete)
     }
 }

@@ -96,6 +96,24 @@ enum StatusArtworkTests {
             check(resolve(value, [indexed]) == nil && resolve(scalar, [value]) == nil,
                   "A valid source cannot override a malformed competing source.")
         }
+        var conflicts = 0
+        func observe(_ raw: AnyObject?, _ children: [AnyObject?]) -> ArtworkPayload? {
+            func reject() { conflicts += 1 }
+            guard let button = ArtworkPayload.checked(raw, onConflict: reject) else { return nil }
+            return ArtworkPayload.resolve(button: button, imageChildren: children,
+                                          read: { ArtworkPayload.checked($0, onConflict: reject) },
+                                          onConflict: reject)
+        }
+        check(observe(nil, [indexed]) == nil && observe(scalar, [nil]) == nil &&
+              observe(scalar, [indexed])?.bytes == pixels && conflicts == 0,
+              "A failed read or matching pixels cannot dispute the last dot.")
+        for (button, children) in [(scalar, [empty]), (scalar, [otherPixels as NSData]),
+                                   (scalar, [indexed, indexed]), (Data() as NSData, [indexed]),
+                                   (scalar, [Data() as NSData])] as [(AnyObject, [AnyObject?])] {
+            let before = conflicts
+            check(observe(button, children) == nil && conflicts == before + 1,
+                  "A malformed or conflicting image must allow exactly one check for a button clear.")
+        }
         let shared = resolve(scalar, [indexed])?.bytes
         let fresh = ArtworkFrame(owner: weChat, data: shared, imageLabels: ["red dot"])
         check(fresh?.mark == .redDot && fresh?.presentation().needsDot == true,
@@ -301,7 +319,8 @@ enum StatusArtworkTests {
                 for (radius, xOffset, yOffset, grid) in [
                     (2.0, 0.5, 0.5, 8), (2.5, 0.0, 0.5, 8), (3.0, 0.0, 0.375, 8),
                     (3.0, 0.5, 0.5, 8), (4.0, 0.25, 0.5, 8),
-                    (5.0, 0.625, 0.625, 1), (5.5, 0.25, 0.125, 1)
+                    (5.0, 0.625, 0.625, 1), (5.5, 0.25, 0.125, 1),
+                    (2.0, 0.5, 0.5, 1), (3.0, 0.5, 0.5, 1), (4.5, 0.0, 0.0, 1)
                 ] {
                     let raw = raster(type, width: 48) { x, y in
                         if (12..<24).contains(x) && (8..<24).contains(y) { return gray }
@@ -324,6 +343,43 @@ enum StatusArtworkTests {
                           "Lost a fractional \(expected) of radius \(radius) at \(xOffset),\(yOffset).")
                     check(ArtworkFrame(owner: owner, data: raw, buttonLabels: ["no dot"], previous: frame) == nil,
                           "A fractional \(expected) of radius \(radius) survived an explicit clear.")
+                }
+            }
+        }
+    }
+
+    // A tiny hard-edged disk can fill its entire rectangle. The same
+    // pixels can be an accent. They cannot establish a status on their own.
+    private static func checkTinyBlocks() {
+        for (owner, color, positive, mark) in [(chat, blue, "蓝点", ArtworkMark.blueDot),
+                                               (codex, blue, "blue dot", .blueDot),
+                                               (weChat, red, "红点", .redDot)] {
+            for (width, height) in [(3, 4), (4, 3), (4, 4)] {
+                func block(_ type: UTType) -> Data {
+                    raster(type, width: 48) { x, y in
+                        if (12..<24).contains(x) && (8..<24).contains(y) { return gray }
+                        return (30..<(30 + width)).contains(x) && (8..<(8 + height)).contains(y) ? color : clear
+                    }
+                }
+                let png = block(.png), tiff = block(.tiff)
+                var history = EmbeddedBadgeHistory()
+                func read(_ bytes: Data?, _ labels: [String] = [], stamp: [String] = []) -> ArtworkFrame? {
+                    var dispute: ArtworkDispute?
+                    let frame = ArtworkFrame(owner: owner, data: bytes, buttonLabels: labels, imageLabels: stamp,
+                                             disputedPixels: { dispute = $0 })
+                    return history.verified(frame, disputedPixels: dispute)
+                }
+                let plain = read(png)
+                check(plain?.bitmap != nil && plain?.mark == nil, "A plain accent became a dot.")
+                check(read(png, [positive])?.mark == mark, "The button may confirm a tiny status.")
+                check(read(nil, ["no dot"]) == nil && read(tiff) == nil, "A missing image lost the clear.")
+                check(read(png, [positive])?.mark == mark && read(png, ["no dot"]) == nil &&
+                      read(tiff) == nil, "Unchanged tiny pixels overrode an explicit clear.")
+                if owner == weChat {
+                    history = EmbeddedBadgeHistory()
+                    check(read(png, stamp: ["badge 2"])?.mark == .embeddedCount("2") &&
+                          read(tiff, ["no dot"]) == nil && read(png, [positive]) == nil,
+                          "A dot label exposed a disputed numeric image.")
                 }
             }
         }
@@ -370,6 +426,71 @@ enum StatusArtworkTests {
                                  buttonLabels: ["no red dot"], imageLabels: ["badge 4"])
         check(count?.mark == .embeddedCount("4") && count?.presentation().image != nil,
               "Clearing a dot must leave an independently verified number intact.")
+    }
+
+    private static func checkDotHistory() {
+        for (owner, color, mark, label, contrary) in [
+            (chat, blue, ArtworkMark.blueDot, "blue dot", "red dot"),
+            (codex, blue, .blueDot, "蓝点", "红点"),
+            (weChat, red, .redDot, "红点", "蓝点")
+        ] {
+            let disk = glyph(color, .disk, type: .png)
+            let reencoded = glyph(color, .disk, type: .tiff)
+            let accent = glyph(color, .square, type: .png)
+            var history = EmbeddedBadgeHistory()
+            var previous: ArtworkFrame?
+            func sample(_ data: Data?, button: [String] = [], image: [String] = []) -> ArtworkFrame? {
+                var disputed: ArtworkDispute?
+                let frame = ArtworkFrame(owner: owner, data: data, buttonLabels: button, imageLabels: image,
+                                         previous: previous, disputedPixels: { disputed = $0 })
+                previous = history.verified(frame, disputedPixels: disputed)
+                return previous
+            }
+            check(!history.hasEvidence && sample(disk)?.mark == mark && history.hasEvidence,
+                  "Only a sampled disk should establish initial history for \(owner).")
+            check(sample(disk, button: ["no dot"]) == nil && history.hasEvidence,
+                  "A clear must reject the cached disk for \(owner).")
+            check(sample(disk) == nil && sample(nil) == nil && sample(reencoded) == nil,
+                  "Lost labels or re-encoding revived a cleared disk for \(owner).")
+            check(sample(disk, image: [label])?.mark == mark && sample(disk)?.mark == mark,
+                  "A new matching label must restore even identical pixels for \(owner).")
+            check(sample(nil, button: ["no dot"]) == nil && sample(disk) == nil,
+                  "A label-only clear must veto the last sampled disk for \(owner).")
+            check(sample(accent)?.data == accent && sample(disk)?.mark == mark,
+                  "Preserve unrelated colors and allow a new disk after a redraw for \(owner).")
+            check(sample(nil) == nil && sample(nil, image: ["无状态点"]) == nil && sample(reencoded) == nil,
+                  "An image gap before a label-only clear revived the old disk for \(owner).")
+            check(sample(disk, image: ["no dot"]) == nil && sample(nil, button: [label])?.mark == mark &&
+                  sample(reencoded)?.mark == mark,
+                  "An explicit positive without pixels must confirm the next identical disk for \(owner).")
+            check(sample(disk, button: [label])?.mark == mark && sample(Data([0]), button: ["no dot"]) == nil &&
+                  sample(disk) == nil,
+                  "An unreadable image must not erase a clear for \(owner).")
+            let plain = raster(.png) { x, y in x == y ? black : clear }
+            check(sample(plain, button: ["no dot"])?.data == plain && history.hasEvidence == (owner == weChat),
+                  "Only a count-eligible plain glyph needs a digest for \(owner).")
+            check(sample(disk)?.mark == mark,
+                  "A fresh monochrome glyph must allow a later disk for \(owner).")
+            history = EmbeddedBadgeHistory()
+            previous = nil
+            check(sample(disk, button: [label], image: [contrary]) == nil && sample(disk) == nil,
+                  "Losing conflicting labels revived a disputed first disk for \(owner).")
+            check(sample(glyph(color, .softDisk, type: .png))?.mark == mark,
+                  "A different disk must recover without an explicit label for \(owner).")
+            if owner == weChat {
+                check(sample(disk, button: ["no dot"]) == nil && sample(disk, image: ["badge 4"]) == nil,
+                      "A numeric label must not confirm a cleared red dot.")
+                let stamp = glyph(red, .hollow, type: .png)
+                check(sample(stamp, button: ["no dot"], image: ["badge 4"])?.mark == .embeddedCount("4"),
+                      "A verified number must replace a cleared dot.")
+                check(sample(nil, button: ["no dot"]) == nil &&
+                      sample(stamp, image: ["badge 4"])?.mark == .embeddedCount("4"),
+                      "Clearing a dot without pixels must leave a verified number intact.")
+                check(sample(stamp, image: ["badge 5"]) == nil && sample(nil, image: [label])?.mark == mark &&
+                      sample(stamp, image: [label, "badge 5"]) == nil && sample(stamp) == nil,
+                      "A dot label cannot resolve a dispute about unchanged digits.")
+            }
+        }
     }
 
     private static func checkLabels() {
@@ -473,9 +594,10 @@ enum StatusArtworkTests {
         }
         var history = EmbeddedBadgeHistory()
         let two = stamp("2"), three = stamp("3")
-        check(history.verified(two)?.mark == .embeddedCount("2"), "Lost a fresh stamped image.")
+        check(history.verified(two)?.mark == .embeddedCount("2") && history.hasEvidence,
+              "Lost a fresh stamped image or its digest.")
         check(history.verified(two)?.mark == .embeddedCount("2"), "An identical reading must stay usable.")
-        check(history.verified(three) == nil, "Reused earlier pixels for a changed count.")
+        check(history.verified(three) == nil && history.hasEvidence, "Reused earlier pixels for a changed count.")
         check(history.verified(nil) == nil && history.verified(three) == nil,
               "One missed sample let a stale stamp return.")
         check(history.verified(two) == nil, "Returning to an earlier label cannot resolve conflicting pixels.")
@@ -493,7 +615,7 @@ enum StatusArtworkTests {
         check(history.verified(three)?.mark == .embeddedCount("3"), "A new session inherited old evidence.")
         for labels in [["badge 3", "badge 0"], ["角标：３"]] {
             history = EmbeddedBadgeHistory()
-            var disputed: Int?
+            var disputed: ArtworkDispute?
             let first = ArtworkFrame(owner: weChat, data: bytes, imageLabels: labels,
                                      disputedPixels: { disputed = $0 })
             check(history.verified(first, disputedPixels: disputed) == nil, "Displayed a disputed first stamp.")
@@ -532,7 +654,9 @@ enum StatusArtworkTests {
         checkGrayLabels()
         checkDots()
         checkFractionalDots()
+        checkTinyBlocks()
         checkEmbeddedDots()
+        checkDotHistory()
         checkLabels()
         checkBadgeHistory()
         checkPins()

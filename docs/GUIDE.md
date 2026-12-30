@@ -30,6 +30,8 @@ Right-click the three-dot tray and select **Organize Icons…**. Moving an app m
 
 iStat Menus has one locked entry for all its meters. Each reading stays in the menu bar. The organizer checks when iStat starts or restarts. If the readings are back but the entry is missing, press **⌘R**.
 
+On macOS 27, **Waiting for icons** means an app has more buttons than Tuckbar can currently read. The app stays visible while Tuckbar retries. Press **⌘R** to check again after the app finishes opening.
+
 | Action | In the organizer |
 | --- | --- |
 | Move to the second row | Drag right, click **+** or press **→**. |
@@ -81,7 +83,9 @@ Some popovers, including WARP and Cockpit Tools, need their original button. In 
 
 ## Live icons, counts and privacy
 
-**Prefer Live Icons** is on by default. Tuckbar requests button images while the row is open and discards them on close. A static symbol or app icon fills in when needed. Small teal numbers distinguish buttons from the same app.
+**Prefer Live Icons** is on by default. Tuckbar requests button images while the row is open and clears its image cache on close. A static symbol or app icon fills in when needed. Small teal numbers distinguish buttons from the same app.
+
+To keep a cleared badge from returning when the row reopens, Tuckbar keeps a short fingerprint of the last badge reading in memory for each watched button. Removing the button from the row, turning off live icons or quitting clears that history.
 
 The tray counts each [supported messaging app](../Sources/BadgeTotal.swift) in the row once, up to `99+`. WeChat can supply a number in its menu button’s title or status label. Tuckbar skips conflicting readings. After a positive Dock count, the Dock takes priority until WeChat restarts.
 

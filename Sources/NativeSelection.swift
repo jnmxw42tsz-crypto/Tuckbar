@@ -35,7 +35,7 @@ struct NativeSelection {
     }
 
     @MainActor
-    init(items: [MenuItemRef], pins: MenuBarPins) {
+    init(items: [MenuItemRef], pins: MenuBarPins, awaitingButtons: Set<String> = []) {
         let candidates = Dictionary(grouping: items, by: \.pid)
         let running = Dictionary(grouping: NSWorkspace.shared.runningApplications.filter { !$0.isTerminated },
                                  by: { $0.bundleIdentifier?.lowercased() ?? "" })
@@ -49,6 +49,17 @@ struct NativeSelection {
                   !app.isTerminated else { return ids.map { Owner(id: $0, pid: pid, outer: nil) } }
             return [Owner(id: id, pid: pid, outer: outer)]
         }
-        self.init(evidence: evidence, pins: pins.identifiers)
+        // A slot can precede a helper's first readable button. A stale
+        // switch may still list only its parent or another helper. Use
+        // the verified installation solely to block that shared switch.
+        var blocked = pins.identifiers
+        for pending in awaitingButtons.subtracting(items.map(\.bundleID)) {
+            for app in running[pending.lowercased()] ?? [] {
+                guard let id = app.bundleIdentifier, let url = app.bundleURL,
+                      let owner = NativeSwitches.outerOwner(for: id, bundleURL: url) else { continue }
+                blocked.insert(owner)
+            }
+        }
+        self.init(evidence: evidence, pins: blocked)
     }
 }

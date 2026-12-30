@@ -20,12 +20,22 @@ struct ArtworkPayload {
         bytes = data as Data
     }
 
+    /// Unavailable reads supply no evidence. A completed but conflicting
+    /// response still allows the verified button to withdraw its old dot.
+    static func checked(_ raw: AnyObject?, onConflict: () -> Void) -> Self? {
+        guard let raw else { return nil }
+        guard let image = Self(raw) else { onConflict(); return nil }
+        return image
+    }
+
     /// Never choose between siblings. When both representations supply
     /// pixels, the child's labels can describe the button only if they agree.
-    static func resolve<Child>(button: Self, imageChildren: [Child], read: (Child) -> Self?) -> Self? {
-        guard imageChildren.count <= 1 else { return nil }
+    static func resolve<Child>(button: Self, imageChildren: [Child], read: (Child) -> Self?,
+                               onConflict: () -> Void = {}) -> Self? {
+        guard imageChildren.count <= 1 else { onConflict(); return nil }
         guard let child = imageChildren.first else { return button }
-        guard let image = read(child), button.bytes == nil || image.bytes == button.bytes else { return nil }
+        guard let image = read(child) else { return nil }
+        guard button.bytes == nil || image.bytes == button.bytes else { onConflict(); return nil }
         return image
     }
 }
@@ -100,6 +110,7 @@ struct StatusBitmap {
     let template: Bool
     let coloredDot: ArtworkMark?
     fileprivate let neutralGlyph: Bool
+    fileprivate let dotCandidate: Bool
     fileprivate let badgeFingerprint: Int?
 
     init?(_ bytes: Data, owner: String) {
@@ -175,29 +186,15 @@ struct StatusBitmap {
         self.pixels = image
         self.template = clear && (dark || light)
         self.neutralGlyph = clear && grayscale
-        if BadgeTotal.eligible(owner) {
-            // Compare decoded pixels, so a new PNG header alone cannot prove
-            // that a new number was drawn. Hasher is randomized per process.
-            var hasher = Hasher()
-            hasher.combine(owner)
-            hasher.combine(w)
-            hasher.combine(h)
-            hasher.combine(bytes: UnsafeRawBufferPointer(start: data, count: w * h * 4))
-            badgeFingerprint = hasher.finalize()
-        } else {
-            badgeFingerprint = nil
-        }
         // Describe an existing small round area against an otherwise neutral
         // glyph. This classification never paints pixels or invents a count.
         let dx = maxX - minX + 1, dy = maxY - minY + 1
         func filledSpot() -> Bool {
-            // A fractional center can add an extra row or column of
-            // partially covered pixels. Keep the tighter area limits for
-            // opaque shapes, where a small square could look like a disk.
+            // Fractional edges can add a row or column. Small hard disks
+            // can also gain an entire row from a single pixel on each axis.
             let soft = peakAlpha - leastAlpha > 16
             let area = dx * dy
-            guard spot * 100 >= area * (soft ? 50 : 60),
-                  spot * 100 <= area * (soft ? 95 : 90) else { return false }
+            guard spot * 100 >= area * 50, spot * 100 <= area * 95 else { return false }
             let cx = Double(weightedX) / Double(weight)
             let cy = Double(weightedY) / Double(weight)
             // A filled disk has no gaps closer to its center than its rim.
@@ -214,17 +211,36 @@ struct StatusBitmap {
                     }
                 }
             }
+            if !soft && (spot * 100 < area * 60 || spot * 100 > area * 90) {
+                // Require exact symmetry and radial separation for sparse
+                // or nearly solid masks. Include the first outside row in
+                // the gap test so clipped square corners do not suffice.
+                let outside = Double(dx + 1) / 2
+                return dx == dy && dx >= 5 && 2 * weightedX == (minX + maxX) * weight &&
+                    2 * weightedY == (minY + maxY) * weight && outer < min(gap, outside * outside)
+            }
             // Sampling also shifts the centroid of an opaque disk when it
             // falls between pixels. Keep exact ties out of symmetric masks.
             let offGrid = (2 * weightedX) % weight != 0 || (2 * weightedY) % weight != 0
             return soft || offGrid ? outer.squareRoot() <= gap.squareRoot() + 0.125 : outer < gap
         }
-        if clear, ink > spot, otherColor <= 2, spot >= 4, minX * 2 >= w,
-           abs(dx - dy) <= max(1, dy / 4), max(dx, dy) * 2 <= h,
-           (minY + maxY) * 2 <= h * 3, filledSpot() {
-            coloredDot = chat ? .blueDot : .redDot
+        let candidate = clear && ink > spot && otherColor <= 2 && spot >= 4 && minX * 2 >= w &&
+            abs(dx - dy) <= max(1, dy / 4) && max(dx, dy) * 2 <= h && (minY + maxY) * 2 <= h * 3
+        coloredDot = candidate && filledSpot() ? (chat ? .blueDot : .redDot) : nil
+        // A tiny opaque disk can rasterize to a solid block. Only a
+        // matching label can confirm one, but an explicit clear still wins.
+        dotCandidate = coloredDot != nil ||
+            (candidate && min(dx, dy) >= 3 && max(dx, dy) <= 4 && spot == dx * dy)
+        if BadgeTotal.eligible(owner) || dotCandidate {
+            // A different encoding of the same pixels is not a redraw.
+            var hasher = Hasher()
+            hasher.combine(owner)
+            hasher.combine(w)
+            hasher.combine(h)
+            hasher.combine(bytes: UnsafeRawBufferPointer(start: data, count: w * h * 4))
+            badgeFingerprint = hasher.finalize()
         } else {
-            coloredDot = nil
+            badgeFingerprint = nil
         }
     }
 
@@ -254,32 +270,45 @@ struct StatusArtwork {
     }
 }
 
+/// A clear or a conflicting color can arrive while an image is unavailable.
+/// Only the last disk on that button can be disputed without new pixels.
+enum ArtworkDispute {
+    case dot(Int?)
+    case number(Int)
+}
+
 /// A single, verified button sample. Identical bytes may reuse a decoded
 /// bitmap, but labels and status are evaluated anew on every reading.
 struct ArtworkFrame {
     private let owner: String
+    fileprivate let confirmsDot: Bool
     let data: Data?
     let bitmap: StatusBitmap?
     let mark: ArtworkMark?
 
     init?(owner: String, data: Data?, buttonLabels: [String] = [], imageLabels: [String] = [],
-          previous: ArtworkFrame? = nil, disputedPixels: (Int) -> Void = { _ in }) {
+          previous: ArtworkFrame? = nil, disputedPixels: (ArtworkDispute) -> Void = { _ in }) {
         self.owner = owner
         self.data = data
         let labels = buttonLabels + imageLabels
         let label = ArtworkMark.dot(in: labels, owner: owner)
-        guard let data else {
-            guard let label else { return nil }
+        confirmsDot = label != nil
+        let cached = previous?.owner == owner && previous?.data == data
+        let decoded = cached ? previous?.bitmap : data.flatMap { StatusBitmap($0, owner: owner) }
+        // Hiding just the mark would leave the disputed disk in the image.
+        // Preserve unrelated artwork, including verified numeric badges.
+        if label == nil, decoded == nil || decoded?.dotCandidate == true,
+           !ArtworkMark.permitsAlternateArtwork(after: labels) {
+            disputedPixels(.dot(decoded?.badgeFingerprint))
+            return nil
+        }
+        guard let decoded else {
+            // A malformed image cannot establish a positive status.
+            guard data == nil, let label else { return nil }
             bitmap = nil
             mark = label
             return
         }
-        let cached = previous?.owner == owner && previous?.data == data
-        guard let decoded = cached ? previous?.bitmap : StatusBitmap(data, owner: owner) else { return nil }
-        // A clear or conflicting label can arrive before the app redraws.
-        // Hiding just the mark would leave the old disk in the image.
-        if let dot = decoded.coloredDot, label != dot,
-           !ArtworkMark.permitsAlternateArtwork(after: labels) { return nil }
         bitmap = decoded
         // A filled disk contains no digits. A newer positive count must
         // replace it even if the image label has not caught up yet.
@@ -287,7 +316,7 @@ struct ArtworkFrame {
         // A disputed number must not slip through as unmarked artwork when
         // the Dock count clears. A verified solid dot has no number to hide.
         guard !embedded.conflict || decoded.coloredDot != nil else {
-            if let fingerprint = decoded.badgeFingerprint { disputedPixels(fingerprint) }
+            if let fingerprint = decoded.badgeFingerprint { disputedPixels(.number(fingerprint)) }
             return nil
         }
         mark = decoded.coloredDot ?? embedded.mark ?? label
@@ -298,33 +327,63 @@ struct ArtworkFrame {
     }
 }
 
-/// An app can change an image label before redrawing the number. Once the
-/// two disagree, wait for new pixels. Keep only digests per visible button,
+/// Labels can change before an app redraws. Retain only digests per button,
 /// even through missing samples and a Dock count clearing.
-struct EmbeddedBadgeHistory {
-    private var fingerprint: Int?
-    private var countFingerprint: Int?
-    private var ambiguous = false
+enum EmbeddedBadgeHistory {
+    case empty
+    case dot(Int, cleared: Bool)
+    case image(Int, count: Int?)
+    case disputedNumber(Int)
 
-    mutating func verified(_ frame: ArtworkFrame?, disputedPixels: Int? = nil) -> ArtworkFrame? {
-        // Even the very first reading can contradict itself. Losing those
-        // labels later must not turn the rejected number into a plain icon.
-        if let disputedPixels {
-            fingerprint = disputedPixels
-            countFingerprint = nil
-            ambiguous = true
+    init() { self = .empty }
+
+    var hasEvidence: Bool {
+        if case .empty = self { return false }
+        return true
+    }
+
+    mutating func verified(_ frame: ArtworkFrame?, disputedPixels: ArtworkDispute? = nil) -> ArtworkFrame? {
+        switch disputedPixels {
+        case .number(let pixels):
+            self = .disputedNumber(pixels)
             return nil
+        case .dot(let pixels):
+            if let pixels {
+                switch self {
+                case .disputedNumber(pixels), .image(pixels, .some): self = .disputedNumber(pixels)
+                default: self = .dot(pixels, cleared: true)
+                }
+            } else if case .dot(let last, _) = self {
+                self = .dot(last, cleared: true)
+            }
+            return nil
+        case nil: break
         }
-        guard let frame, let pixels = frame.bitmap?.badgeFingerprint else { return frame }
+        guard let frame else { return nil }
+        guard let bitmap = frame.bitmap else {
+            if frame.confirmsDot, case .dot(let last, _) = self { self = .dot(last, cleared: false) }
+            return frame
+        }
+        guard let pixels = bitmap.badgeFingerprint else {
+            // A plain ChatGPT or Codex glyph is itself a verified redraw.
+            self = .empty
+            return frame
+        }
+        // A label alone cannot prove that digits were redrawn.
         let label: Int?
         if case let .embeddedCount(value) = frame.mark { label = value.hashValue } else { label = nil }
-        if pixels != fingerprint {
-            fingerprint = pixels
-            countFingerprint = label
-            ambiguous = false
-        } else if countFingerprint != label {
-            ambiguous = true
+        switch self {
+        case .disputedNumber(pixels): return nil
+        case .dot(pixels, _) where label != nil:
+            self = .disputedNumber(pixels)
+            return nil
+        case .dot(pixels, cleared: true) where !frame.confirmsDot: return nil
+        case .image(pixels, let old) where old != label:
+            self = .disputedNumber(pixels)
+            return nil
+        default:
+            self = bitmap.dotCandidate && label == nil ? .dot(pixels, cleared: false) : .image(pixels, count: label)
+            return frame
         }
-        return ambiguous ? nil : frame
     }
 }

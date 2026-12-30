@@ -1,4 +1,5 @@
 import AppKit
+import ApplicationServices
 
 /// Only an open row with the global preference enabled can start reads.
 /// The row never changes identity or order during a sampling session.
@@ -10,7 +11,22 @@ final class LiveArtworkCenter {
     private var watched: [MenuItemRef] = []
     private var entries: [MenuItemRef] = []
     private var frames: [Int: ArtworkReader.Frame] = [:]
-    private var badgeHistory: [Int: EmbeddedBadgeHistory] = [:]
+    // Row indices change on reopen. Only the exact same button from the
+    // same launch can inherit a previous rejection of unchanged pixels.
+    private struct ButtonKey: Hashable {
+        let launch: NSRunningApplication
+        let button: AXUIElement
+        let identifier: String
+
+        init?(_ item: MenuItemRef) {
+            guard let app = item.classic?.application ?? item.originalOwner,
+                  app.processIdentifier == item.pid, app.bundleIdentifier == item.bundleID else { return nil }
+            launch = app
+            button = item.button
+            identifier = item.identifier
+        }
+    }
+    private var badgeHistory: [ButtonKey: EmbeddedBadgeHistory] = [:]
     private var launches: [pid_t: NSRunningApplication] = [:]
     private var unique = Set<Int>()
     private var lastGood: [Int: DispatchTime] = [:]
@@ -29,15 +45,16 @@ final class LiveArtworkCenter {
         set {
             guard newValue != enabled else { return }
             defaults.set(newValue, forKey: Self.key)
+            if !newValue { badgeHistory.removeAll() }
             restart()
         }
     }
 
     func watch(_ items: [MenuItemRef]) {
-        guard !watched.elementsEqual(items, by: {
-            $0.bundleID == $1.bundleID && $0.identifier == $1.identifier && $0.sameElement(as: $1)
-        }) else { return }
+        guard !watched.elementsEqual(items, by: { ButtonKey($0) == ButtonKey($1) }) else { return }
         watched = items
+        let active = Set(items.compactMap(ButtonKey.init))
+        badgeHistory = badgeHistory.filter { active.contains($0.key) && !$0.key.launch.isTerminated }
         restart()
     }
 
@@ -59,6 +76,7 @@ final class LiveArtworkCenter {
 
     func stop() {
         watched = []
+        badgeHistory.removeAll()
         close()
     }
 
@@ -70,20 +88,19 @@ final class LiveArtworkCenter {
             frames[index] = nil
             lastGood[index] = nil
         }
-        restart(.countCleared)
+        restart(keepingFrames: true)
     }
 
-    private enum Reset { case session, retry, countCleared }
-
-    private func cancel(_ reason: Reset = .session) {
+    private func cancel(keepingFrames: Bool = false) {
         ticket?.cancel()
         ticket = nil
         next?.cancel()
         next = nil
         expiry?.cancel()
         expiry = nil
-        if reason == .session { badgeHistory.removeAll() }
-        guard reason != .countCleared else { return }
+        // Release the frame cache on close. The history of watched buttons
+        // contains only process-local digests of previous badge readings.
+        guard !keepingFrames else { return }
         if drawer.isVisible {
             for index in frames.keys { drawer.updateArtwork(nil, at: index) }
         }
@@ -91,13 +108,13 @@ final class LiveArtworkCenter {
         lastGood.removeAll()
     }
 
-    private func restart(_ reason: Reset = .session) {
-        cancel(reason)
+    private func restart(keepingFrames: Bool = false) {
+        cancel(keepingFrames: keepingFrames)
         guard enabled, drawer.isVisible, !entries.isEmpty else { return }
+        let active = Set(watched.compactMap(ButtonKey.init))
         let targets = entries.indices.filter { index in
-            let item = entries[index]
-            return watched.contains { $0.bundleID == item.bundleID && $0.identifier == item.identifier &&
-                $0.sameElement(as: item) }
+            guard let key = ButtonKey(entries[index]), !key.launch.isTerminated else { return false }
+            return active.contains(key)
         }
         guard !targets.isEmpty else { return }
         unique = Set(targets.filter { index in
@@ -120,18 +137,18 @@ final class LiveArtworkCenter {
         // If discovery stalls, don't leave an old color or number on the row.
         let timeout = DispatchWorkItem { [weak self] in
             guard let self, self.ticket === request else { return }
-            self.restart(.retry)
+            self.restart()
         }
         expiry = timeout
         DispatchQueue.main.asyncAfter(deadline: expires, execute: timeout)
         MenuAccess.read({
             let end = min(expires, DispatchTime.now() + 0.42)
             var extras: [pid_t: [MenuItemRef]] = [:]
-            var results: [(Int, ArtworkReader.Frame?, Int?)] = []
+            var results: [(Int, ArtworkReader.Frame?, ArtworkDispute?)] = []
             for offset in targets.indices {
                 guard !request.isCancelled, DispatchTime.now() < end else { break }
                 let index = targets[(cursor + offset) % targets.count]
-                var disputed: Int?
+                var disputed: ArtworkDispute?
                 let frame = autoreleasepool { () -> ArtworkReader.Frame? in
                     let item = items[index]
                     guard let launch = launches[item.pid], !launch.isTerminated,
@@ -148,14 +165,16 @@ final class LiveArtworkCenter {
             timeout.cancel()
             self.expiry = nil
             let now = DispatchTime.now()
-            guard now < expires else { self.restart(.retry); return }
+            guard now < expires else { self.restart(); return }
             for (index, read, disputed) in results {
+                guard let key = ButtonKey(items[index]) else { continue }
                 let frame: ArtworkReader.Frame?
-                if launches[items[index].pid]?.isTerminated == false {
-                    frame = self.badgeHistory[index, default: EmbeddedBadgeHistory()]
-                        .verified(read, disputedPixels: disputed)
+                if !key.launch.isTerminated && key.launch.isEqual(launches[items[index].pid]) {
+                    var history = self.badgeHistory[key] ?? EmbeddedBadgeHistory()
+                    frame = history.verified(read, disputedPixels: disputed)
+                    self.badgeHistory[key] = history.hasEvidence ? history : nil
                 } else {
-                    self.badgeHistory[index] = nil
+                    self.badgeHistory[key] = nil
                     frame = nil
                 }
                 let old = self.frames[index]
