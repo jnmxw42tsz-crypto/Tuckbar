@@ -14,6 +14,12 @@ Tuckbar targets macOS 12 Monterey and later. The universal app includes native c
 | macOS 28 or later | `mirror` | Simulated coverage only. Builds 14–19 skip the private interface and native switch recovery. The second row leaves original icons visible. |
 | macOS 27 without that interface | `mirror` | The second row should leave original icons visible. Desktop verification remains open. |
 
+## Tuckbar 1.4.4 build 20
+
+**iStat Menus.** The organizer keeps one locked entry while iStat rebuilds its menu buttons. A missing Accessibility value is inconclusive. After two complete empty readings, Tuckbar checks once more before retiring the entry. It drops a confirmed exit or replacement immediately. This recovery applies only to the locked meter entry. It does not change the targets for menu clicks.
+
+**Coverage.** [Reader tests](../Tests/ClassicMenuTests.swift) distinguish missing data from an explicit empty list. [Organizer tests](../Tests/OrganizerControllerTests.swift) cover a missing workspace entry, failed process lookup, rapid refresh, delayed recovery and exit during a retry.
+
 ## Tuckbar 1.4.4 build 19
 
 **Organizer and visibility.** Repeated refreshes share one pending iStat read. Multiple meter helpers produce one locked entry. Partial groups stay visible, including apps with several processes and helpers sharing a native switch. Incomplete startup scans get one extra delayed check. A user pause survives a mode change, renewed permission or a failed switch restore during the same session. When the clock temporarily releases the bar, removing the last item requires two complete readings from both the menu bar and the app.

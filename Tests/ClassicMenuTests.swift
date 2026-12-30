@@ -63,6 +63,11 @@ enum ClassicMenuTests {
         expect([[role, extra, NSNull()]], .found(0), "A meter needs no identifier, title or optional hidden flag")
         for var error in [AXError.noValue, .attributeUnsupported, .cannotComplete, .invalidUIElement] {
             let value = AXValueCreate(.axError, &error)!
+            let reading: MeterReading<Int> = MenuItems.meterButton(
+                in: value, owned: { _ in nil }, fields: { _ in nil })
+            let inconclusive: Bool
+            if case .inconclusive = reading { inconclusive = true } else { inconclusive = false }
+            check(inconclusive, "An AX error is not a confirmed empty meter list")
             let optional = error == .noValue || error == .attributeUnsupported
             expect([[role, extra, value]], optional ? .found(0) : .inconclusive,
                    "Distinguish an unsupported visibility field from an interrupted read")

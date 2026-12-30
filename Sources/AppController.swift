@@ -1065,34 +1065,66 @@ final class AppController: NSObject, NSApplicationDelegate {
         }
     }
 
-    private func refreshOrganizerMeters(onlyIfChanged: Bool = false) {
+    // Only these read-only rows may fall back to the workspace snapshot.
+    // An actionable button always needs currentOwner's fresh PID lookup.
+    private func currentMeter(_ item: MenuItemRef) -> Bool {
+        guard BarPolicy.nativeMeter(item.bundleID), let original = item.originalOwner,
+              !original.isTerminated, let listed = meterOwners[item.pid],
+              listed.bundleIdentifier == item.bundleID, !listed.isTerminated,
+              listed.isEqual(original) else { return false }
+        guard let current = NSRunningApplication(processIdentifier: item.pid) else { return true }
+        return !current.isTerminated && current.bundleIdentifier == item.bundleID && current.isEqual(original)
+    }
+
+    private func refreshOrganizerMeters(onlyIfChanged: Bool = false, recheckingOwner: Bool = false) {
         var owners = [pid_t: NSRunningApplication]()
         for app in NSWorkspace.shared.runningApplications where !app.isTerminated {
             if let id = app.bundleIdentifier, BarPolicy.nativeMeter(id) {
                 owners[app.processIdentifier] = app
             }
         }
+        // Enumeration and lookup can briefly disagree. Keep an omitted
+        // helper only if direct lookup still confirms the exact same launch.
+        var unresolvedOwner = false
+        for (pid, item) in organizerMeters where owners[pid] == nil {
+            guard let original = item.originalOwner, !original.isTerminated else { continue }
+            if let current = NSRunningApplication(processIdentifier: pid) {
+                if !current.isTerminated, current.bundleIdentifier == item.bundleID, current.isEqual(original) {
+                    owners[pid] = current
+                }
+            } else {
+                unresolvedOwner = true
+            }
+        }
         // Compare launches, not just PIDs. Ignore unrelated workspace churn.
         let launched = Set(owners.compactMap { meterOwners[$0.key]?.isEqual($0.value) == true ? nil : $0.key })
         if onlyIfChanged, owners.count == meterOwners.count, launched.isEmpty { return }
-        meterOwners = owners
         meterRetry?.cancel()
         meterRetry = nil
         meterRead += 1
-        organizerMeters = organizerMeters.filter { currentOwner(of: $0.value) }
+
+        // A manual snapshot can omit a still-running helper. Confirm that
+        // once, without delaying an exit notification or a PID replacement.
+        if unresolvedOwner, !onlyIfChanged, !recheckingOwner {
+            scheduleMeterRetry(after: 0.35) { controller in
+                controller.refreshOrganizerMeters(recheckingOwner: true)
+                controller.updateOrganizer()
+            }
+            return
+        }
+
+        meterOwners = owners
+        organizerMeters = organizerMeters.filter { currentMeter($0.value) }
         pendingMeterLaunches.formIntersection(owners.keys)
-        if onlyIfChanged { pendingMeterLaunches.formUnion(launched) }
+        pendingMeterLaunches.formUnion(launched)
         startMeterRead()
     }
 
     // AX reads share a serial queue with icon activation. Collapse refreshes
     // while a read is in flight, then query the latest owners exactly once.
     private func startMeterRead() {
-        guard !readingMeters, !meterOwners.isEmpty, canReadMeters(meterRead) else { return }
-        let launched = pendingMeterLaunches
-        pendingMeterLaunches.removeAll()
-        readOrganizerMeters(meterOwners.compactMapValues(\.bundleIdentifier), request: meterRead,
-                            launched: launched)
+        guard !readingMeters, meterRetry == nil, !meterOwners.isEmpty, canReadMeters(meterRead) else { return }
+        readOrganizerMeters(meterOwners.compactMapValues(\.bundleIdentifier), request: meterRead)
     }
 
     private func canReadMeters(_ request: Int) -> Bool {
@@ -1100,10 +1132,24 @@ final class AppController: NSObject, NSApplicationDelegate {
             organizer?.isVisible == true && AXIsProcessTrusted()
     }
 
-    /// Compare each process independently. A live meter can briefly rebuild
-    /// its buttons. Require two complete empty reads before removing it.
+    private func scheduleMeterRetry(after delay: TimeInterval, _ action: @escaping @MainActor (AppController) -> Void) {
+        let request = meterRead
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.meterRead == request else { return }
+            self.meterRetry = nil
+            guard self.canReadMeters(request) else { return }
+            action(self)
+        }
+        meterRetry = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+
+    private enum MeterPass { case initial, confirm, delayed }
+
+    // A verified meter can rebuild all its buttons for longer than the
+    // first 350 ms. Require a third complete miss after the rebuild window.
     private func readOrganizerMeters(_ owners: [pid_t: String], request: Int,
-                                     confirming: Set<pid_t>? = nil, launched: Set<pid_t> = []) {
+                                     pass: MeterPass = .initial, previousEmpty: Set<pid_t> = []) {
         readingMeters = true
         MenuAccess.read({ MenuItems.organizerMeters(for: owners) }) { [weak self] readings in
             guard let self else { return }
@@ -1113,40 +1159,40 @@ final class AppController: NSObject, NSApplicationDelegate {
             var retry = [pid_t: String]()
             var empty = Set<pid_t>()
             for (pid, id) in owners {
-                if let old = self.organizerMeters[pid], !self.currentOwner(of: old) {
+                if let old = self.organizerMeters[pid], !self.currentMeter(old) {
                     self.organizerMeters[pid] = nil
                 }
                 switch readings[pid] ?? .inconclusive {
                 case .found(let item):
-                    guard item.pid == pid, item.bundleID == id, self.currentOwner(of: item) else { continue }
-                    self.organizerMeters[pid] = item
+                    if item.pid == pid, item.bundleID == id, self.currentMeter(item) {
+                        self.organizerMeters[pid] = item
+                        self.pendingMeterLaunches.remove(pid)
+                        continue
+                    }
                 case .absent:
-                    if confirming?.contains(pid) == true {
-                        self.organizerMeters[pid] = nil
-                    } else if confirming == nil {
-                        empty.insert(pid)
+                    if pass == .initial || previousEmpty.contains(pid) { empty.insert(pid) }
+                case .inconclusive:
+                    break
+                }
+                switch pass {
+                case .initial:
+                    retry[pid] = id
+                case .confirm:
+                    if self.pendingMeterLaunches.contains(pid) ||
+                        (empty.contains(pid) && self.organizerMeters[pid] != nil) {
                         retry[pid] = id
                     }
-                case .inconclusive:
-                    retry[pid] = id
+                case .delayed:
+                    self.pendingMeterLaunches.remove(pid)
+                    if empty.contains(pid) { self.organizerMeters[pid] = nil }
                 }
             }
             self.updateOrganizer()
-            // Only a newly launched helper can get one extra chance to
-            // publish its first button. Manual refresh stays at two reads.
-            if confirming != nil {
-                retry = owners.filter { launched.contains($0.key) && self.organizerMeters[$0.key] == nil }
-            }
             guard !retry.isEmpty else { return }
-            let work = DispatchWorkItem { [weak self, retry, empty] in
-                guard let self, self.meterRead == request else { return }
-                self.meterRetry = nil
-                guard self.canReadMeters(request) else { return }
-                self.readOrganizerMeters(retry, request: request, confirming: empty,
-                                         launched: confirming == nil ? launched : [])
+            self.scheduleMeterRetry(after: pass == .initial ? 0.35 : 1.65) { [retry, empty] controller in
+                controller.readOrganizerMeters(retry, request: request,
+                                               pass: pass == .initial ? .confirm : .delayed, previousEmpty: empty)
             }
-            self.meterRetry = work
-            DispatchQueue.main.asyncAfter(deadline: .now() + (confirming == nil ? 0.35 : 1.65), execute: work)
         }
     }
 
@@ -1166,7 +1212,7 @@ final class AppController: NSObject, NSApplicationDelegate {
         } else if lastHost != nil, lastHost == menuHost {
             unavailable = Set(current.filter { $0.isSupplementary && missingPins[$0.pid] == $0.bundleID }.map(\.bundleID))
         }
-        let meters = organizerMeters.values.filter { BarPolicy.nativeMeter($0.bundleID) && currentOwner(of: $0) }
+        let meters = organizerMeters.values.filter(currentMeter)
         // The organizer also needs to know which system controls disappeared
         // with the committed filter so it can omit inaccessible groups.
         var displayed = mode == .hosted ? managedHidden : Set(chosenItems.map(\.bundleID))
@@ -1676,7 +1722,7 @@ final class AppController: NSObject, NSApplicationDelegate {
         // Meter helpers aren't part of the actionable catalog, and can
         // exit or relaunch without changing the set of app PIDs.
         let meterCount = organizerMeters.count
-        organizerMeters = organizerMeters.filter { currentOwner(of: $0.value) }
+        organizerMeters = organizerMeters.filter { currentMeter($0.value) }
         if organizer?.isVisible == true, !nativeRecoveryBlocked, AXIsProcessTrusted() {
             refreshOrganizerMeters(onlyIfChanged: true)
         }

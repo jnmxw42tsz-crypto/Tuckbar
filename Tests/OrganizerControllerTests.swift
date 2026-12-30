@@ -92,8 +92,10 @@ private struct NSRunningApplication {
         launchID == other.launchID
     }
 
+    static var unavailablePID: pid_t?
     init?(processIdentifier: pid_t) {
-        guard let owner = Self.running.first(where: { $0.processIdentifier == processIdentifier }) else { return nil }
+        guard Self.unavailablePID != processIdentifier,
+              let owner = Self.running.first(where: { $0.processIdentifier == processIdentifier }) else { return nil }
         self = owner
     }
 
@@ -104,7 +106,10 @@ private struct NSRunningApplication {
 
 private final class NSWorkspace {
     static let shared = NSWorkspace()
-    var runningApplications: [NSRunningApplication] { NSRunningApplication.running }
+    var omittedPID: pid_t?
+    var runningApplications: [NSRunningApplication] {
+        NSRunningApplication.running.filter { $0.processIdentifier != omittedPID }
+    }
     let notificationCenter = NotificationCenter()
     static let didActivateApplicationNotification = AppKit.NSWorkspace.didActivateApplicationNotification
     static let didWakeNotification = AppKit.NSWorkspace.didWakeNotification
@@ -1982,6 +1987,9 @@ private extension AppController {
         NSRunningApplication.running = [status]
         MenuItems.meters = []
         controller.appsChanged()
+        // A manual refresh supersedes the first read, not the new
+        // launch's delayed opportunity to publish a button.
+        window.refresh()
         controller.meterRetry?.perform()
         precondition(window.entries.isEmpty)
         MenuItems.meters = [meter]
@@ -2104,13 +2112,29 @@ private extension AppController {
         finishRefresh()
         precondition(meterCount() == 1, "Stale empty reply overrode a newer result")
 
-        // Only two explicit empty readings can retire a live owner's row.
+        // The same helper can rebuild every button for longer than the
+        // short confirmation interval. No later user action should be needed.
         MenuItems.meters = []
-        window.refresh()
-        precondition(meterCount() == 1)
-        retryMeter()
-        finishRefresh()
-        precondition(meterCount() == 0)
+        for final in [MeterReading<MenuItemRef>.found(meter), .inconclusive, .absent] {
+            MenuItems.missingMeter = .absent
+            window.refresh()
+            precondition(meterCount() == 1)
+            controller.meterRetry?.perform()
+            finishRefresh()
+            guard meterCount() == 1, controller.meterRetry != nil else {
+                print("FAIL: two brief misses dropped the locked iStat row with no recovery pending")
+                exit(1)
+            }
+            for _ in 0..<10 { controller.updateOrganizer() }
+            precondition(meterCount() == 1)
+            MenuItems.missingMeter = final
+            retryMeter()
+            if case .absent = final {
+                precondition(meterCount() == 0, "Confirmed removal must eventually retire a disabled meter")
+            } else {
+                precondition(meterCount() == 1, "The delayed read lost a live meter")
+            }
+        }
         // The owner may still be rebuilding its bar on the next refresh.
         window.refresh()
         precondition(meterCount() == 0, "Do not invent a row for an empty bar")
@@ -2118,6 +2142,46 @@ private extension AppController {
         retryMeter()
         finishRefresh()
         precondition(meterCount() == 1, "A late first button should appear without reopening the window")
+
+        // Process lookup can fail even when the workspace still lists the
+        // same helper. The fallback is only for this non-interactive row.
+        MenuAccess.beforeReply = { NSRunningApplication.unavailablePID = meter.pid }
+        window.refresh()
+        precondition(meterCount() == 1, "A temporary PID lookup failure removed the locked meter")
+        NSRunningApplication.unavailablePID = nil
+        finishRefresh()
+        precondition(meterCount() == 1)
+
+        // Workspace enumeration and direct lookup can disagree in either direction.
+        NSWorkspace.shared.omittedPID = meter.pid
+        window.refresh()
+        finishRefresh()
+        guard meterCount() == 1 else {
+            print("FAIL: workspace omission discarded a verified, directly resolvable launch")
+            exit(1)
+        }
+        NSWorkspace.shared.omittedPID = nil
+
+        // A single missing workspace snapshot must not require reopening.
+        NSRunningApplication.running = [newHost, owner]
+        MenuItems.meters = []
+        window.refresh()
+        precondition(meterCount() == 1, "A manual refresh dropped a live helper before confirmation")
+        NSRunningApplication.running = [newHost, owner, status]
+        MenuItems.meters = [meter]
+        controller.meterRetry?.perform()
+        finishRefresh()
+        precondition(meterCount() == 1 && controller.meterRetry == nil)
+
+        // A newer refresh supersedes a pending slow confirmation.
+        MenuItems.meters = []
+        window.refresh()
+        controller.meterRetry?.perform()
+        let lateRetry = controller.meterRetry!
+        MenuItems.meters = [meter]
+        window.refresh()
+        finishRefresh()
+        precondition(lateRetry.isCancelled && controller.meterRetry == nil && meterCount() == 1)
 
         // A late result must not transfer the row to a different launch,
         // even when the new status process reuses the same PID and bundle ID.
@@ -2135,9 +2199,20 @@ private extension AppController {
         window.refresh()
         finishRefresh()
         precondition(meterCount() == 1)
+        // A real exit during the long confirmation must remove the row
+        // immediately. Its pending read cannot resurrect the old launch.
+        MenuItems.meters = []
+        window.refresh()
+        controller.meterRetry?.perform()
+        finishRefresh()
+        let pendingAtExit = controller.meterRetry!
         NSRunningApplication.running = [newHost, owner]
         controller.appsChanged()
         precondition(!window.entries.contains { $0.id == meter.bundleID }, "Quit meter stayed in the organizer")
+        let readsAtExit = MenuItems.meterReads
+        precondition(pendingAtExit.isCancelled && controller.meterRetry == nil)
+        pendingAtExit.perform()
+        precondition(MenuItems.meterReads == readsAtExit && meterCount() == 0)
         print("Refresh Icons passed iStat missed reads, stale replies, confirmed removal, relaunch and exit.")
     }
 

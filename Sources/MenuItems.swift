@@ -720,9 +720,11 @@ extension MenuItems {
 
     /// A locked row needs only one verified button. A slow or malformed
     /// sibling must not erase it. No label, identifier or action is needed.
-    static func meterButton<Element: Hashable>(in children: [AnyObject]?, owned: (AnyObject) -> Element?,
+    static func meterButton<Element: Hashable>(in raw: Any?, owned: (AnyObject) -> Element?,
                                                fields: (Element) -> [AnyObject]?) -> MeterReading<Element> {
-        guard let children, children.count <= 64 else { return .inconclusive }
+        // A missing AXChildren value is common during a live meter rebuild.
+        // Count an empty result only when the process returned an actual list.
+        guard let children = raw as? [AnyObject], children.count <= 64 else { return .inconclusive }
         var complete = true
         var seen = Set<Element>()
         for child in children {
@@ -753,9 +755,8 @@ extension MenuItems {
         for (pid, id) in ordered where pid > 0 && BarPolicy.nativeMeter(id) {
             guard ProcessInfo.processInfo.systemUptime < reader.deadline else { break }
             guard let app = NSRunningApplication(processIdentifier: pid), !app.isTerminated,
-                  app.bundleIdentifier == id, let (_, raw) = reader.extras(for: pid),
-                  let children = ClassicMenu.children(raw) else { continue }
-            let reading = meterButton(in: children, owned: { reader.ownedElement($0, by: pid) }) {
+                  app.bundleIdentifier == id, let (_, raw) = reader.extras(for: pid) else { continue }
+            let reading = meterButton(in: raw, owned: { reader.ownedElement($0, by: pid) }) {
                 reader.metadata($0, [kAXRoleAttribute, kAXSubroleAttribute, kAXHiddenAttribute])
             }
             switch reading {
