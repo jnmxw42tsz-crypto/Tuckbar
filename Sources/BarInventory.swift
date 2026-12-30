@@ -13,15 +13,60 @@ protocol BarMember {
     var bundleID: String { get }
     var identifier: String { get }
     func sameElement(as other: Self) -> Bool
+    func rememberingSiblings(of previous: Self, uniqueReplacement: Bool) -> Self
+}
+
+extension BarMember {
+    func rememberingSiblings(of previous: Self, uniqueReplacement: Bool) -> Self { self }
 }
 
 protocol DirectPressTarget: BarMember {
     associatedtype Handle: Hashable
+    // Hosted buttons carry the process object from discovery. A recycled
+    // PID and bundle name alone never identify the previous launch.
+    associatedtype Launch: Equatable = Never
+    var originalOwner: Launch? { get }
     var button: Handle { get }
-    var knownButtons: Set<Handle> { get }
+    var knownButtons: Set<Handle> { get set }
+}
+
+extension DirectPressTarget where Launch == Never {
+    var originalOwner: Never? { nil }
 }
 
 extension DirectPressTarget {
+    // As with one complete extras-bar reading, keep a bounded set of
+    // handles. Once it overflows, stop collecting and decline substitutions
+    // for that button. Its own verified handle is still usable.
+    private var historyFull: Bool { knownButtons.count > 64 }
+
+    func rememberingSiblings(of previous: Self, uniqueReplacement: Bool = false) -> Self {
+        guard pid == previous.pid, bundleID == previous.bundleID, originalOwner == previous.originalOwner,
+              identifier == previous.identifier else { return self }
+        var prior = previous.knownButtons
+        if !sameElement(as: previous) {
+            guard uniqueReplacement, originalOwner != nil, !identifier.isEmpty,
+                  !prior.contains(button) else { return self }
+            // A button can switch back to its own former handle. Only its
+            // siblings should be excluded from a later substitution.
+            prior.remove(previous.button)
+        }
+        var copy = self
+        if previous.historyFull {
+            copy.knownButtons = prior
+            copy.knownButtons.insert(button) // Preserve overflow even after replacing the old handle.
+        } else if !prior.isSubset(of: knownButtons) {
+            copy.knownButtons.formUnion(prior)
+        }
+        return copy
+    }
+
+    // A temporary reveal also resolves a new host button and an owner's
+    // extra. Either can be the original, but neither can be a known sibling.
+    func mayRepresentOriginal(_ handle: Handle) -> Bool {
+        handle == button || (!historyFull && !knownButtons.contains(handle))
+    }
+
     func replacement(in candidates: [Self]) -> Self? {
         // A reappearing handle can have a changed ID while a sibling
         // inherits the old one. Neither is a safe retry target.
@@ -34,9 +79,10 @@ extension DirectPressTarget {
         // A former sibling can inherit a removed button's identifier.
         // That existing handle is not a replacement for either clicks
         // or live artwork, even when it now has the only matching name.
-        guard let match = matches.first, matches.count == 1, !knownButtons.contains(match.button),
+        guard let match = matches.first, matches.count == 1, mayRepresentOriginal(match.button),
+              originalOwner == nil || originalOwner == match.originalOwner,
               candidates.filter({ match.sameElement(as: $0) }).count == 1 else { return nil }
-        return match
+        return match.rememberingSiblings(of: self, uniqueReplacement: true)
     }
 }
 
@@ -128,7 +174,9 @@ struct HiddenMenuGroups<Item: OwnerExtra> {
         let grown = BarInventory.addingSiblings(to: current, from: growth, requested: requested)
         return grown.compactMap { old in
             guard let fresh = changed[old.pid] else { return old }
-            if let exact = fresh.first(where: { old.sameElement(as: $0) }) { return exact }
+            if let exact = fresh.first(where: { old.sameElement(as: $0) }) {
+                return exact.rememberingSiblings(of: old, uniqueReplacement: false)
+            }
             return old.isSupplementary ? old.replacement(in: fresh) : nil
         }
     }
@@ -247,6 +295,37 @@ struct BarInventory<Item: BarMember> {
         return (verified.addingUnseenOwners(extras, excluding: []), deferred)
     }
 
+    /// Place a complete, freshly read group in the previous row order.
+    /// Reserve exact handles first, then names unique on both sides. An
+    /// unrecognized gap must never take a later sibling's only match. This
+    /// determines presentation order only, never which handle to press.
+    private static func places(for previous: [Item], in current: [Item], preserving: Set<String>)
+        -> (matches: [Int: Item], remainder: [Item]) {
+        var matches = [Int: Item]()
+        var remaining = current
+        for (index, old) in previous.enumerated() {
+            if let i = remaining.firstIndex(where: { old.bundleID == $0.bundleID && old.sameElement(as: $0) }) {
+                matches[index] = remaining.remove(at: i).rememberingSiblings(of: old, uniqueReplacement: false)
+            }
+        }
+        for (index, old) in previous.enumerated() where matches[index] == nil && !old.identifier.isEmpty {
+            func sameID(_ item: Item) -> Bool {
+                item.pid == old.pid && item.bundleID == old.bundleID && item.identifier == old.identifier
+            }
+            if let i = remaining.firstIndex(where: sameID),
+               previous.filter(sameID).count == 1, current.filter(sameID).count == 1 {
+                let next = remaining.remove(at: i)
+                matches[index] = next.rememberingSiblings(of: old, uniqueReplacement: true)
+            }
+        }
+        for (index, old) in previous.enumerated() where matches[index] == nil && preserving.contains(old.bundleID) {
+            if let i = remaining.firstIndex(where: { $0.pid == old.pid && $0.bundleID == old.bundleID }) {
+                matches[index] = remaining.remove(at: i)
+            }
+        }
+        return (matches, remaining)
+    }
+
     /// An app can add another button while all of its host slots are hidden.
     /// Replace an owner's group as a unit only when its own extras bar has
     /// more distinct buttons. A host button and its extras-bar counterpart
@@ -264,21 +343,17 @@ struct BarInventory<Item: BarMember> {
         }
         let larger = batches.filter { pid, batch in batch.count > (groups[pid]?.count ?? 0) }
         guard !larger.isEmpty else { return existing }
+        let sorted = places(for: existing, in: larger.values.flatMap { $0 }, preserving: Set(requested.values))
+        let added = Dictionary(grouping: sorted.remainder, by: \.pid)
+        var last = [pid_t: Int]()
+        for (index, item) in existing.enumerated() { last[item.pid] = index }
         var result: [Item] = []
-        var replaced = Set<pid_t>()
-        for item in existing {
-            if var group = larger[item.pid] {
-                guard replaced.insert(item.pid).inserted else { continue }
-                // An extras bar can return its children in the opposite
-                // order after a display change. Preserve any known handles.
-                for old in groups[item.pid] ?? [] {
-                    if let index = group.firstIndex(where: { old.sameElement(as: $0) }) {
-                        result.append(group.remove(at: index))
-                    }
-                }
-                result.append(contentsOf: group)
-            } else {
-                result.append(item)
+        for (index, item) in existing.enumerated() {
+            result.append(sorted.matches[index] ?? item)
+            // Keep intervening apps in place. Add new siblings only
+            // after the last row position already owned by this app.
+            if last[item.pid] == index, let siblings = added[item.pid] {
+                result.append(contentsOf: siblings)
             }
         }
         return result
@@ -307,11 +382,14 @@ struct BarInventory<Item: BarMember> {
             unresolved = true
         }
         for (pid, group) in old {
+            // An interrupted host can return just as many buttons while
+            // omitting one original and adding an alias from another copy.
+            if !live { keep.insert(pid); continue }
             let count = fresh[pid]?.count ?? 0
             let expected = slots[pid] ?? 0
             guard count < group.count || count < expected else { continue }
             let observed = fresh[pid] ?? []
-            if !live || count < expected || preserved.contains(group[0].bundleID) {
+            if count < expected || preserved.contains(group[0].bundleID) {
                 keep.insert(pid)
             } else if confirming[pid]?.confirms(original: group, survivors: observed) != true {
                 confirm[pid] = Removal(original: group, survivors: observed)
@@ -322,23 +400,12 @@ struct BarInventory<Item: BarMember> {
 
         // Never combine a partial new representation with old buttons.
         // Keep the group in place until the missing siblings are confirmed.
-        var remaining = items.filter { !keep.contains($0.pid) }
-        var ordered: [Item] = []
-        for item in previous {
-            if keep.contains(item.pid) {
-                ordered.append(item)
-            } else if let index = remaining.firstIndex(where: { item.sameElement(as: $0) }) {
-                ordered.append(remaining.remove(at: index))
-            } else if preserved.contains(item.bundleID), let replacement = remaining.firstIndex(where: { candidate in
-                // Reserve every exact match for its original slot before
-                // filling a gap with a new alias from the same owner.
-                candidate.pid == item.pid && candidate.bundleID == item.bundleID &&
-                    old[item.pid]?.contains(where: { $0.sameElement(as: candidate) }) != true
-            }) {
-                ordered.append(remaining.remove(at: replacement))
-            }
+        let available = items.filter { !keep.contains($0.pid) }
+        let sorted = Self.places(for: previous, in: available, preserving: preserved)
+        let ordered = previous.enumerated().compactMap { index, item in
+            keep.contains(item.pid) ? item : sorted.matches[index]
         }
-        let updated = ordered + remaining
+        let updated = ordered + sorted.remainder
         if !live { incomplete.formUnion(updated.map(\.bundleID).filter { !hidden.contains($0) }) }
         return Update(items: updated, confirm: confirm, unresolved: unresolved, incompleteBundles: incomplete)
     }

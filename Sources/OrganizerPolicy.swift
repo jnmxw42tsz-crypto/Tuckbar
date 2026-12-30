@@ -31,7 +31,7 @@ enum OrganizerPolicy {
         }
 
         let rows = ItemPresentation.row(items)
-        var names = rows.map { row -> String in
+        let appNames = rows.map { row -> String in
             // A drawer title can contain live status text. Use only the app
             // name for sorting and searching, even for a multi-button owner.
             let title = row.item.detail.isEmpty ? row.title : ItemPresentation.displayName(for: row.item)
@@ -40,6 +40,7 @@ enum OrganizerPolicy {
         }
         // App names can themselves contain " · ". Reserve each generated
         // label before deciding whether another literal name is unique.
+        var names = appNames
         var counts = Dictionary(names.map { ($0.lowercased(), 1) }, uniquingKeysWith: +)
         for index in names.indices.sorted(by: { names[$0].utf8.count < names[$1].utf8.count }) {
             if counts[names[index].lowercased()] != 1 {
@@ -60,7 +61,8 @@ enum OrganizerPolicy {
             let selected = paused ? !pinned : inDrawer.contains(id)
 
             func entry(_ drawer: Bool, movable: Bool = true, note: String? = nil) -> IconOrganizer.Entry {
-                .init(id: id, name: name, icon: row.icon, inDrawer: drawer, note: note, movable: movable)
+                .init(id: id, name: name, icon: row.icon, inDrawer: drawer, note: note, movable: movable,
+                      appName: name == appNames[index] ? nil : appNames[index])
             }
 
             if BarPolicy.nativeMeter(id) {

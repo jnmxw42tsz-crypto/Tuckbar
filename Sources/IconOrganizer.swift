@@ -9,6 +9,10 @@ final class IconOrganizer: NSObject, NSTableViewDataSource, NSTableViewDelegate,
         let inDrawer: Bool
         let note: String?
         let movable: Bool
+        // A namesake may come and go between scans. Keep the original
+        // name when the display label needs a bundle ID to tell them apart.
+        var appName: String? = nil
+        var originalName: String { appName ?? name }
     }
 
     private let move: (String, Bool) -> Void
@@ -144,11 +148,13 @@ final class IconOrganizer: NSObject, NSTableViewDataSource, NSTableViewDelegate,
         })
         func current(_ source: Entry) -> Entry? {
             guard let matches = grouped[source.id.lowercased()], matches.count == 1,
-                  let entry = matches.first, entry.id == source.id, entry.name == source.name else { return nil }
+                  let entry = matches.first, entry.id == source.id,
+                  entry.originalName == source.originalName else { return nil }
             return entry
         }
         func stillMovable(_ source: Entry) -> Bool {
-            movableIDs.contains(source.id) && current(source)?.inDrawer == source.inDrawer
+            guard movableIDs.contains(source.id), let entry = current(source) else { return false }
+            return entry.inDrawer == source.inDrawer && entry.name == source.name
         }
         if let drag, !stillMovable(drag.entry) { cancelGesture() }
         if let firstClick, !stillMovable(firstClick) { self.firstClick = nil }
@@ -168,6 +174,14 @@ final class IconOrganizer: NSObject, NSTableViewDataSource, NSTableViewDelegate,
         reloadColumns(revealSelection: true)
     }
 
+    // Input methods can commit a full-width bundle ID. Preserve the exact
+    // spelling first, then use the same width folding for filtering and Return.
+    private var queries: [String] {
+        let literal = search.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let folded = literal.folding(options: .widthInsensitive, locale: nil)
+        return literal == folded ? [literal] : [literal, folded]
+    }
+
     func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
         guard control === search, !textView.hasMarkedText(),
               selector == #selector(NSResponder.insertNewline(_:)) || selector == #selector(NSResponder.moveDown(_:))
@@ -177,17 +191,23 @@ final class IconOrganizer: NSObject, NSTableViewDataSource, NSTableViewDelegate,
         filterChanged()
         // An exact ID in the second column beats a similarly named helper
         // in the first. Don't redirect an exact locked match to another app.
-        let query = search.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         func first(_ matches: (Entry) -> Bool) -> (Column, Int)? {
             for column in [bar, drawer] {
                 if let index = column.rows.firstIndex(where: matches) { return (column, index) }
             }
             return nil
         }
-        if let (column, index) = first({ $0.id == query }) ??
-            first({ $0.id.caseInsensitiveCompare(query) == .orderedSame }) ??
-            first({ $0.name.localizedCaseInsensitiveCompare(query) == .orderedSame }) ??
-            first({ movableIDs.contains($0.id) }) ?? first({ _ in true }) {
+        let terms = queries
+        func exact(_ matches: (Entry, String) -> Bool) -> (Column, Int)? {
+            for term in terms {
+                if let result = first({ matches($0, term) }) { return result }
+            }
+            return nil
+        }
+        let byID = exact({ $0.id == $1 }) ?? exact({ $0.id.caseInsensitiveCompare($1) == .orderedSame })
+        let byName = exact({ $0.name.localizedCaseInsensitiveCompare($1) == .orderedSame }) ??
+            exact({ $0.originalName.localizedCaseInsensitiveCompare($1) == .orderedSame })
+        if let (column, index) = byID ?? byName ?? first({ movableIDs.contains($0.id) }) ?? first({ _ in true }) {
             window.makeFirstResponder(column.table)
             column.table.selectRowIndexes([index], byExtendingSelection: false)
             column.table.scrollRowToVisible(index)
@@ -198,16 +218,17 @@ final class IconOrganizer: NSObject, NSTableViewDataSource, NSTableViewDelegate,
     @objc private func refreshItems() { refresh() }
 
     private func reloadColumns(revealSelection: Bool = false) {
-        let query = search.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        let matches = entries.filter { query.isEmpty || $0.name.localizedStandardContains(query) ||
-            $0.id.localizedStandardContains(query) }
+        let terms = queries
+        let matches = entries.filter { entry in
+            terms.contains { $0.isEmpty || entry.name.localizedStandardContains($0) || entry.id.localizedStandardContains($0) }
+        }
         let emptyText: String
         if matches.contains(where: { movableIDs.contains($0.id) }) {
             // A search can empty the destination. Keep that side visibly
             // available for a drop while the other side has movable results.
             emptyText = L("Drag an app here", "将应用拖到这里")
         } else {
-            emptyText = query.isEmpty ? L("No apps here", "暂无应用") : L("No matching apps", "没有匹配的应用")
+            emptyText = terms[0].isEmpty ? L("No apps here", "暂无应用") : L("No matching apps", "没有匹配的应用")
         }
         // A move may first produce a locked row in its original column.
         // Track the current selection by ID across every snapshot, so a
@@ -380,7 +401,7 @@ private final class OrganizerWindow: NSWindow {
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
         if modifiers == .command {
-            switch event.charactersIgnoringModifiers {
+            switch event.charactersIgnoringModifiers?.lowercased() {
             case "f": onFind?(); return true
             case "r": onRefresh?(); return true
             case "w": performClose(nil); return true

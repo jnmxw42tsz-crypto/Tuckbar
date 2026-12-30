@@ -90,7 +90,7 @@ struct MenuItemRef: DirectPressTarget {
     // hosted slot only when discovery saw a complete, live bar.
     fileprivate(set) var originalOwner: NSRunningApplication?
     fileprivate(set) var singleHosted = false
-    fileprivate(set) var knownButtons = Set<AXUIElement>()
+    var knownButtons = Set<AXUIElement>()
 
     static func classicButton(_ button: AXUIElement, origin: ClassicMenuOrigin, id: String,
                               slot: Int, frame: CGRect, identifier: String, detail: String,
@@ -879,7 +879,10 @@ extension MenuItems {
         let slots = hasLiveBar(in: windows) ? hostCounts(in: windows) : nil
         return .membership(slots: slots, pid: item.pid, id: item.bundleID, hidden: hidden,
                            currentOwner: currentOriginalOwner(item)) {
-            NSRunningApplication(processIdentifier: $0)?.bundleIdentifier
+            // An unbundled process cannot share a managed app's bundle.
+            // A failed process lookup, however, cannot establish that.
+            guard let app = NSRunningApplication(processIdentifier: $0), !app.isTerminated else { return nil }
+            return app.bundleIdentifier ?? ""
         }
     }
 
@@ -902,7 +905,8 @@ extension MenuItems {
             }
             // The host button and the app's AXMenuExtra can be distinct.
             // Both represent the sole slot of a single verified owner.
-            guard let control = OriginalControl(button, pid: item.pid, extra: entry.placeholder), !control.hidden,
+            guard item.mayRepresentOriginal(button),
+                  let control = OriginalControl(button, pid: item.pid, extra: entry.placeholder), !control.hidden,
                   OriginalAnchor.compatible(item.identifier, control.identifier),
                   OriginalAnchor.confirmsSlot(entry.frame, button: control.frame)
             else { continue }
@@ -916,6 +920,7 @@ extension MenuItems {
                       let hit, OriginalControl.owned(hit, by: item.pid) else { continue }
                 if !CFEqual(hit, button) {
                     guard let extra = extraAt(entry.frame, pid: item.pid), CFEqual(hit, extra),
+                          item.mayRepresentOriginal(extra),
                           let live = OriginalControl(extra, pid: item.pid, extra: true), !live.hidden,
                           OriginalAnchor.compatible(item.identifier, live.identifier),
                           OriginalAnchor.compatible(control.identifier, live.identifier) else { continue }

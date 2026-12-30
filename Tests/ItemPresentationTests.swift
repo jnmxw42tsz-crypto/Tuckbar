@@ -1,17 +1,81 @@
-import Foundation
+import AppKit
+import UniformTypeIdentifiers
 
-// Snapshot fields only. No app, accessibility handle, image or screen is needed.
+// Process identities and icons are synthetic. No workspace, installed app,
+// accessibility handle, window or screen is consulted.
 struct MenuItemRef {
     let bundleID: String
     let identifier: String
     let name: String
     let detail = ""
-    let pid: pid_t = 0
+    var pid: pid_t = 0
+}
+
+final class NSRunningApplication: NSObject {
+    static var generation = 1
+    static var available = true
+    static var picture: NSImage?
+    static var reads = 0
+    let bundleIdentifier = "test.reader"
+    let bundleURL: URL? = nil
+    let pid: pid_t
+    private let launch = generation
+    var isTerminated: Bool { launch != Self.generation }
+    var icon: NSImage? { Self.reads += 1; return Self.picture }
+    init?(processIdentifier: pid_t) {
+        guard Self.available else { return nil }
+        pid = processIdentifier
+    }
+    override func isEqual(_ object: Any?) -> Bool {
+        guard let other = object as? NSRunningApplication else { return false }
+        return launch == other.launch && pid == other.pid
+    }
+    override var hash: Int { launch * 10 + Int(pid) }
+}
+
+@MainActor
+struct NSWorkspace {
+    static let shared = Self()
+    func icon(for type: UTType) -> NSImage { NSImage(systemSymbolName: "folder", accessibilityDescription: nil)! }
+    func icon(forFile path: String) -> NSImage { preconditionFailure("Unexpected filesystem lookup") }
 }
 
 @main
 @MainActor
 enum ItemPresentationTests {
+    static func checkIconRecovery() {
+        let item = MenuItemRef(bundleID: "test.reader", identifier: "one", name: "Reader", pid: 7)
+        let sibling = MenuItemRef(bundleID: "test.reader", identifier: "two", name: "Reader", pid: 7)
+        let first = NSImage(systemSymbolName: "book", accessibilityDescription: nil)!
+        let second = NSImage(systemSymbolName: "star", accessibilityDescription: nil)!
+        var failures: [String] = []
+        func check(_ ok: Bool, _ message: String) { if !ok { failures.append(message) } }
+        for initial in [nil, NSWorkspace.shared.icon(for: .applicationBundle)] {
+            NSRunningApplication.generation += 1
+            NSRunningApplication.picture = initial
+            let empty = ItemPresentation.row([item])[0]
+            check(!empty.isApplicationIcon, "An unavailable icon became a verified app icon")
+            // The app may finish launching after its first menu button.
+            NSRunningApplication.picture = first
+            let ready = ItemPresentation.row([item, sibling])
+            check(ready.allSatisfy { $0.icon === first && $0.isApplicationIcon },
+                  "A placeholder survived the app publishing its own icon")
+            let reads = NSRunningApplication.reads
+            _ = ItemPresentation.row([sibling, item])
+            check(NSRunningApplication.reads == reads, "Valid artwork stopped using the cache")
+            NSRunningApplication.available = false
+            check(!ItemPresentation.row([item])[0].isApplicationIcon, "An unverified PID showed cached artwork")
+            NSRunningApplication.available = true
+            check(ItemPresentation.row([item])[0].icon === first, "A missed PID lookup blocked recovery")
+            NSRunningApplication.generation += 1
+            NSRunningApplication.picture = second
+            check(ItemPresentation.row([item])[0].icon === second, "PID reuse retained the earlier launch's artwork")
+        }
+        for failure in failures { print("FAIL", failure) }
+        if !failures.isEmpty { exit(1) }
+        print("Icon recovery passed for absent and generic icons, siblings, PID lookup and relaunch.")
+    }
+
     static func main() {
         let prefix = "com.apple.menuextra.controlcenter"
         let group = prefix + "-BentoBox-57"
@@ -40,5 +104,6 @@ enum ItemPresentationTests {
             precondition(info(prefix + suffix, circles).symbol == "switch.2")
         }
         print("Control Center group presentation passed (\(expected))")
+        checkIconRecovery()
     }
 }

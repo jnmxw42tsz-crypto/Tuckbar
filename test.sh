@@ -18,6 +18,12 @@ minimum=$(plutil -extract LSMinimumSystemVersion raw Resources/Info.plist)
 flags=(-swift-version 5 -warnings-as-errors -module-cache-path "$cache" -target "$(uname -m)-apple-macosx$minimum" -parse-as-library)
 xcrun swiftc "${flags[@]}" Sources/BarLayout.swift Tests/BarGeometryTests.swift -o "$out/geometry"
 "$out/geometry"
+xcrun swiftc "${flags[@]}" Sources/main.swift Tests/LaunchTests.swift -o "$out/launch"
+"$out/launch"
+"$out/launch"
+cat Sources/SetupWindow.swift Tests/SetupWindowTests.swift > "$out/SetupWindow.swift"
+xcrun swiftc "${flags[@]}" "$out/SetupWindow.swift" -o "$out/setup-window"
+"$out/setup-window"
 xcrun swiftc "${flags[@]}" Sources/RowShortcut.swift Tests/RowShortcutTests.swift -o "$out/row-shortcut"
 "$out/row-shortcut"
 xcrun swiftc "${flags[@]}" Sources/ClassicLayout.swift Tests/ClassicLayoutTests.swift -o "$out/classic-layout"
@@ -78,8 +84,11 @@ xcrun swiftc "${flags[@]}" Sources/StatusGlyph.swift Sources/ItemPresentation.sw
 xcrun swiftc "${flags[@]}" Sources/BarPolicy.swift Sources/BadgeTotal.swift Sources/StatusArtwork.swift \
   Tests/StatusArtworkTests.swift -o "$out/status-artwork"
 "$out/status-artwork"
+xcrun swiftc "${flags[@]}" Sources/BarPolicy.swift Sources/BarInventory.swift Sources/BadgeTotal.swift \
+  Sources/StatusArtwork.swift Sources/ArtworkReader.swift Tests/ArtworkReaderTests.swift -o "$out/artwork-reader"
+"$out/artwork-reader"
 cat Sources/LiveArtwork.swift Tests/LiveArtworkTests.swift > "$out/LiveArtwork.swift"
-xcrun swiftc "${flags[@]}" Sources/BadgeTotal.swift Sources/StatusArtwork.swift \
+xcrun swiftc "${flags[@]}" Sources/BarInventory.swift Sources/BadgeTotal.swift Sources/StatusArtwork.swift \
   "$out/LiveArtwork.swift" -o "$out/live-artwork"
 "$out/live-artwork"
 # Let the test build the same private row content offscreen, without ever

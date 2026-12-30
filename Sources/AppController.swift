@@ -425,6 +425,7 @@ final class AppController: NSObject, NSApplicationDelegate {
         let delay = [0.18, 0.28, 0.55, 0.8][attempt]
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
             guard let self, self.revision == token else { return }
+            guard AXIsProcessTrusted() else { self.setUpAccess(); return }
             self.readReleasedBar(confirming: confirming) { [weak self] snapshot, deferred in
                 guard let self, self.revision == token else { return }
                 if !AXIsProcessTrusted() { self.setUpAccess(); return }
@@ -465,7 +466,9 @@ final class AppController: NSObject, NSApplicationDelegate {
     }
 
     @objc private func showOverview() {
-        guard phase != .exiting else { return }
+        // Reopening from Finder must not dismiss the pending action or
+        // put the overview on top of a file picker or recovery alert.
+        guard phase != .exiting, !requestingNativeAccess, NSApp.modalWindow == nil else { return }
         clockClick &+= 1
         openAfterDiscovery = false
         ensureButtonVisible()
@@ -658,14 +661,19 @@ final class AppController: NSObject, NSApplicationDelegate {
                 !pins.keepsVisible($0.bundleID) && $0.classic?.isCurrent(pid: $0.pid, id: $0.bundleID) == true
             }
         }
-        // An explicit release can fail before reaching the preference store.
-        // Preserve access to each recorded hidden item until release succeeds.
-        if nativeModeEnabled { return activeCatalog.filter { nativeSession.hidden.contains($0.bundleID) } }
-        return activeCatalog.filter { !pins.keepsVisible($0.bundleID) && !awaitingButtons.contains($0.bundleID) }
+        // Discovery can finish one owner while another is still retrying.
+        // Keep the drawer, overview and badges on the committed selection
+        // until the new filter (or a native switch change) succeeds.
+        let hidden = managedHidden
+        return activeCatalog.filter { hidden.contains($0.bundleID) }
     }
 
     private func watchHiddenItems() {
         updateOrganizer()
+        updateRowTracking()
+    }
+
+    private func updateRowTracking() {
         updateOverview()
         let items = chosenItems
         badges.watch(items)
@@ -721,7 +729,10 @@ final class AppController: NSObject, NSApplicationDelegate {
     }
 
     private var concealedBundles: Set<String> {
-        var ids = Set(chosenItems.map(\.bundleID))
+        // This request may include owners still visible in the menu bar.
+        var ids = Set(activeCatalog.map(\.bundleID)).filter {
+            !pins.keepsVisible($0) && !awaitingButtons.contains($0)
+        }
         // An existing Bartender installation can contribute its own dividers.
         // They return automatically when this temporary filter is released.
         if !ids.isEmpty { ids.insert("com.surteesstudios.Bartender") }
@@ -875,6 +886,7 @@ final class AppController: NSObject, NSApplicationDelegate {
         let generation = appListGeneration
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
             guard let self, self.revision == token else { return }
+            guard AXIsProcessTrusted() else { self.setUpAccess(); return }
             MenuAccess.read({
                 MenuItems.withSnapshot {
                     // Reuse the geometry snapshot for a second independent
@@ -886,6 +898,7 @@ final class AppController: NSObject, NSApplicationDelegate {
                 }
             }) { [weak self] frames, clockFrames, visible, live, slots in
                 guard let self, self.revision == token else { return }
+                guard AXIsProcessTrusted() else { self.setUpAccess(); return }
                 self.buttons = frames
                 self.clocks = clockFrames
                 self.tuckedExtras = controls.filter { !visible.contains($0.bundleID) }
@@ -1188,26 +1201,27 @@ final class AppController: NSObject, NSApplicationDelegate {
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
-    // A helper can publish its first button after the entire startup
-    // retry window. Use the existing 1.5 s permission timer, and ask only
-    // while the organizer is open and the locked row is actually missing.
+    // A workspace notification can arrive before its new helper is listed,
+    // including on the first launch. Reconcile missing or retired launches
+    // on the existing timer. Never ask a healthy meter for its buttons here.
     private func checkForLateMeter() {
         guard phase == .ready || phase == .paused, !drawer.isVisible,
               organizer?.isVisible == true, !nativeRecoveryBlocked,
-              !meterOwners.isEmpty || !missingMeterOwners.isEmpty,
-              organizerMeters.isEmpty, meterRetry == nil, !readingMeters else { return }
+              meterRetry == nil, !readingMeters else { return }
         missingMeterTicks += 1
         guard missingMeterTicks >= 4 else { return }
         missingMeterTicks = 0
-        if !missingMeterOwners.isEmpty {
-            let request = meterRead
-            refreshOrganizerMeters(onlyIfChanged: true)
-            // A recovered launch starts its own read. Never ask the same
-            // owner twice or send an AX request to an unresolved process.
-            if meterRead != request {
-                if phase == .ready, visibility.needsMeterRefresh { queueRefresh() }
-                return
-            }
+        let oldCount = organizerMeters.count
+        organizerMeters = organizerMeters.filter { currentMeter($0.value) }
+        if organizerMeters.count != oldCount { updateOrganizer() }
+        guard organizerMeters.isEmpty else { return }
+        let request = meterRead
+        refreshOrganizerMeters(onlyIfChanged: true)
+        // A recovered launch starts its own read. Never ask the same
+        // owner twice or send an AX request to an unresolved process.
+        if meterRead != request {
+            if phase == .ready, visibility.needsMeterRefresh { queueRefresh() }
+            return
         }
         let owners = meterOwners.filter { !$0.value.isTerminated }.compactMapValues(\.bundleIdentifier)
         guard !owners.isEmpty else { return }
@@ -1278,7 +1292,15 @@ final class AppController: NSObject, NSApplicationDelegate {
             let missingPins = pins.identifiers.subtracting(current.map(\.bundleID))
             let candidates = NativeSelection(items: current, pins: MenuBarPins(saved: Array(missingPins)),
                                              awaitingButtons: awaitingButtons)
+            let before = nativeSession.hidden
             let usable = (try? nativeSession.availableForOrganizer(owners: candidates.owners)) ?? []
+            // A preview may be our first evidence of a user re-enabling
+            // an app. Drop the obsolete target and count even if the next
+            // discovery pass can't run while the row is open.
+            if phase == .ready, before != nativeSession.hidden {
+                drawer.close()
+                updateRowTracking()
+            }
             unavailable = Set(current.map(\.bundleID)).subtracting(usable)
             // A saved pin for an enclosing app protects its helper even
             // when the parent itself has no button in the live catalog.
@@ -1794,6 +1816,10 @@ final class AppController: NSObject, NSApplicationDelegate {
         if drawer.isVisible { drawer.close() }
     }
 
+    private func rememberRunningMeters(_ running: [NSRunningApplication]) {
+        visibility.rememberMeters(Set(running.compactMap { $0.isTerminated ? nil : $0.bundleIdentifier }))
+    }
+
     private func appsChanged() {
         guard phase != .exiting else { return }
         // Meter helpers aren't part of the actionable catalog, and can
@@ -1839,17 +1865,15 @@ final class AppController: NSObject, NSApplicationDelegate {
         let hostChanged = menuHost != lastHost
         // Some meter helpers have no bundle URL. Their identity can also
         // change without changing the set of running process IDs.
-        visibility.rememberMeters(Set(running.compactMap { $0.isTerminated ? nil : $0.bundleIdentifier }))
-        guard owners != recentOwners || hostChanged || !expired.isEmpty || visibility.needsMeterRefresh else { return }
-        if drawer.isVisible && (hostChanged || stale.contains(where: {
-            nativeModeEnabled ? nativeSession.hidden.contains($0.bundleID) :
-                !pins.keepsVisible($0.bundleID) && !awaitingButtons.contains($0.bundleID)
-        })) { drawer.close() }
-        if let item = temporaryOwner, !owners.contains(item.pid) || hostChanged || !currentOwner(of: item) ||
-            (nativeModeEnabled && !hasSingleOriginal(item)) ||
-            NSRunningApplication.runningApplications(withBundleIdentifier: item.bundleID)
-                .filter({ !$0.isTerminated }).map(\.processIdentifier) != [item.pid] {
+        rememberRunningMeters(running)
+        // Discovery skips processes without an app URL. That set cannot
+        // prove the original has exited or that a second copy hasn't opened.
+        if let item = temporaryOwner, hostChanged || !hasSingleOriginal(item) {
             endTemporaryIcon()
+        }
+        guard owners != recentOwners || hostChanged || !expired.isEmpty || visibility.needsMeterRefresh else { return }
+        if drawer.isVisible && (hostChanged || stale.contains(where: { managedHidden.contains($0.bundleID) })) {
+            drawer.close()
         }
         // Any newly launched app can publish its extras after the host's
         // first update. Ask only new owners, keeping the filter in place.
@@ -1868,9 +1892,23 @@ final class AppController: NSObject, NSApplicationDelegate {
             scheduleFollowUp()
         }
         recentOwners = owners
-        let prior = catalog.count
-        catalog = activeCatalog
-        if catalog.count != prior, phase == .ready || phase == .opening || phase == .filtering {
+        // A workspace event can arrive during a brief PID lookup gap.
+        // Cache the exact, independently listed launch until the queued
+        // scan. activeCatalog still demands a fresh lookup for every use.
+        let hidden = managedHidden
+        let previousCount = catalog.count
+        catalog.removeAll { item in
+            guard !BarPolicy.nativeMeter(item.bundleID) else { return true }
+            guard !currentOwner(of: item) else { return false }
+            guard phase == .ready, hidden.contains(item.bundleID),
+                  let original = item.originalOwner, !original.isTerminated,
+                  NSRunningApplication(processIdentifier: item.pid) == nil else { return true }
+            return !running.contains {
+                $0.processIdentifier == item.pid && $0.bundleIdentifier == item.bundleID &&
+                    !$0.isTerminated && $0.isEqual(original)
+            }
+        }
+        if !stale.isEmpty || previousCount != catalog.count, phase == .ready || phase == .opening || phase == .filtering {
             watchHiddenItems()
         }
         queueRefresh()
@@ -1934,6 +1972,7 @@ final class AppController: NSObject, NSApplicationDelegate {
     private func rescanRunningApps() {
         guard phase == .ready, !drawer.isVisible, refreshNeeded else { return }
         if let status, status.button == nil { return }
+        guard AXIsProcessTrusted() else { setUpAccess(); return }
         if menuHost != lastHost {
             if !nativeModeEnabled { visibility.restore() }
             readBar()
@@ -1986,6 +2025,16 @@ final class AppController: NSObject, NSApplicationDelegate {
         // Keep keyboard focus and click targets stable while the row is open.
         siblingCheckDue = refreshInFlight || drawer.isVisible
         guard !siblingCheckDue else { return }
+        // A launch event can arrive before the helper enters the workspace
+        // list. Reuse the existing poll, even with the organizer closed.
+        // A known meter needs neither an AX read nor a new filter.
+        if visibility.isFiltering, !refreshNeeded {
+            rememberRunningMeters(NSWorkspace.shared.runningApplications)
+            if visibility.needsMeterRefresh {
+                queueRefresh()
+                return
+            }
+        }
         var owners: [pid_t: String] = [:]
         for item in chosenItems where managedHidden.contains(item.bundleID) {
             owners[item.pid] = item.bundleID
@@ -2107,6 +2156,7 @@ final class AppController: NSObject, NSApplicationDelegate {
     }
 
     private func scanNewButtons(token: Int, generation: Int) {
+        guard AXIsProcessTrusted() else { setUpAccess(); finishRefresh(); return }
         let existing = activeCatalog
         let known = Set(existing.map(\.pid))
         // A restored pin or an unpin can concern an owner that was running
@@ -2156,16 +2206,17 @@ final class AppController: NSObject, NSApplicationDelegate {
         }) { [weak self] scanned, deferred, checked, check in
             guard let self else { return }
             defer { self.finishRefresh() }
-            let current = !check.sample.isEmpty && self.revision == token && !self.drawer.isVisible &&
-                self.appListGeneration == generation && self.lastHost != nil && self.menuHost == self.lastHost &&
-                AXIsProcessTrusted()
+            guard self.revision == token else { return }
+            guard AXIsProcessTrusted() else { self.setUpAccess(); return }
+            let current = !check.sample.isEmpty && !self.drawer.isVisible &&
+                self.appListGeneration == generation && self.lastHost != nil && self.menuHost == self.lastHost
             self.placeholderRecovery.completed(check.attempted, observing: current ? check.sample : [:])
             // Share the timer only after spending an attempt and only for
             // owners still waiting for a first turn. Failure never loops.
             if !check.attempted.isEmpty && self.placeholderRecovery.hasUntriedOwners {
                 self.scheduleFollowUp()
             }
-            guard self.revision == token, !self.drawer.isVisible else { return }
+            guard !self.drawer.isVisible else { return }
             // The owner may have exited or relaunched during a slow AX read.
             // Leave interrupted scans pending and consume only completed ones.
             let previous = self.activeCatalog

@@ -43,8 +43,19 @@ enum ItemPresentation {
                 owners.removeValue(forKey: item.pid)
                 continue
             }
-            // A relaunch can reuse both the process number and bundle ID.
-            if owners[item.pid]?.app.isEqual(app) == true { continue }
+            // An app can publish its first button before its icon or bundle
+            // URL is ready. Retry placeholders without rescanning a bundle
+            // we already checked for a dedicated menu symbol.
+            if let cached = owners[item.pid], cached.app.isEqual(app),
+               cached.source != nil || app.bundleURL == nil {
+                guard cached.icon === fallback else { continue }
+                let icon = loadIcon(app, source: cached.source, nested: cached.parentName != nil)
+                if icon !== fallback {
+                    owners[item.pid] = Owner(app: app, source: cached.source, icon: icon,
+                                             isApplicationIcon: true, parentName: cached.parentName)
+                }
+                continue
+            }
             owners.removeValue(forKey: item.pid)
             // Never load a static mark from a different installation that
             // happens to use the same bundle identifier as the running app.

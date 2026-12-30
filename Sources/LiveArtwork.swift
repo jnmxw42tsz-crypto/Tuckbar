@@ -50,7 +50,10 @@ final class LiveArtworkCenter {
     }
 
     func watch(_ items: [MenuItemRef]) {
-        guard !watched.elementsEqual(items, by: { ButtonKey($0) == ButtonKey($1) }) else { return }
+        guard !watched.elementsEqual(items, by: {
+            ButtonKey($0) == ButtonKey($1) && $0.knownButtons == $1.knownButtons &&
+                $0.isSupplementary == $1.isSupplementary
+        }) else { return }
         watched = items
         let active = Set(items.compactMap(ButtonKey.init))
         badgeHistory = badgeHistory.filter { active.contains($0.key) && !$0.key.launch.isTerminated }
@@ -104,20 +107,27 @@ final class LiveArtworkCenter {
     private func restart(keepingFrames: Bool = false) {
         cancel(keepingFrames: keepingFrames)
         guard enabled, drawer.isVisible, !entries.isEmpty else { return }
-        let active = Set(watched.compactMap(ButtonKey.init))
-        let targets = entries.indices.filter { index in
-            guard let key = ButtonKey(entries[index]), !key.launch.isTerminated else { return false }
-            return active.contains(key)
+        let groups = Dictionary(grouping: watched) { ButtonKey($0)?.launch }
+        var targets: [Int] = []
+        unique.removeAll(keepingCapacity: true)
+        for index in entries.indices {
+            let item = entries[index]
+            guard let key = ButtonKey(item), !key.launch.isTerminated, let group = groups[key.launch],
+                  var current = group.first(where: { ButtonKey($0) == key }) else { continue }
+            // Only update the exact opening button. Discovery can identify
+            // further siblings while the row stays open, including hidden
+            // ones. A later alias must not borrow any of their images.
+            current.knownButtons.formUnion(group.map(\.button))
+            entries[index] = current.rememberingSiblings(of: item)
+            targets.append(index)
+            // The identifier must be unique in both views of this launch.
+            // A stale entry for a recycled PID belongs to a different group.
+            if !item.identifier.isEmpty, group.filter({ $0.identifier == item.identifier }).count == 1,
+               entries.filter({ $0.identifier == item.identifier && ButtonKey($0)?.launch == key.launch }).count == 1 {
+                unique.insert(index)
+            }
         }
         guard !targets.isEmpty else { return }
-        unique = Set(targets.filter { index in
-            let item = entries[index]
-            func matches(_ candidate: MenuItemRef) -> Bool {
-                candidate.pid == item.pid && candidate.bundleID == item.bundleID &&
-                    candidate.identifier == item.identifier
-            }
-            return !item.identifier.isEmpty && entries.filter(matches).count == 1 && watched.filter(matches).count == 1
-        })
         let request = Progress(totalUnitCount: 1)
         ticket = request
         sample(targets, cursor: 0, request: request)

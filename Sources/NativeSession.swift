@@ -80,19 +80,29 @@ final class NativeSession {
         releaseIfIdle()
     }
 
-    /// Preview which switches the organizer can use without changing the
-    /// journal or acquiring a new switch. A manually released singleton is
-    /// eligible for an explicit move. A shared override remains protected.
+    /// Preview never writes a switch. If this is the first read to observe
+    /// a manual re-enable, retire the stale undo record here too, before a
+    /// later user disable could be mistaken for one of our own.
     func availableForOrganizer(owners: [String: String]) throws -> Set<String> {
         guard !recoveryPending, !owners.isEmpty else { return [] }
-        // Simulate an explicit drag only for holds resetHold could clear.
-        // Do not let a former group or a newly reassigned helper inherit it.
-        let protected = overrides.filter { claim in
-            guard claim.members.count == 1, let id = claim.members.first else { return true }
-            return owners[id] != claim.owner
+        let before = try read()
+        func makePreview() throws -> NativeSwitches.Plan {
+            // Simulate an explicit drag only for holds resetHold could clear.
+            // Do not let a former group or a newly reassigned helper inherit it.
+            let protected = overrides.filter { claim in
+                guard claim.members.count == 1, let id = claim.members.first else { return true }
+                return owners[id] != claim.owner
+            }
+            return try NativeSwitches.plan(data: before, desired: Set(owners.keys), owners: owners,
+                                           previous: claims, held: heldIDs(protected))
         }
-        let preview = try NativeSwitches.plan(data: read(), desired: Set(owners.keys), owners: owners,
-                                              previous: claims, held: heldIDs(protected))
+        var preview = try makePreview()
+        if claims.contains(where: { preview.held.contains($0.owner) }) {
+            defer { releaseIfIdle() }
+            try respectOverrides(preview.held)
+            // Re-evaluate explicit moves against the same snapshot.
+            preview = try makePreview()
+        }
         guard !preview.unresolved else { return [] }
         // One drag must never move a sibling. Check both the actual switch
         // and the independently verified live owners, including pinned apps.

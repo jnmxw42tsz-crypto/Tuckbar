@@ -83,10 +83,14 @@ enum ArtworkMark: Equatable {
             let text = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             // A title or a number on the parent button is not evidence that
             // its image contains a badge. Require an explicit image label.
-            guard let prefix = ["badge ", "badge:", "badge：", "角标 ", "角标:", "角标："].first(where: text.hasPrefix) else {
-                continue
-            }
-            let value = text.dropFirst(prefix.count).trimmingCharacters(in: .whitespaces)
+            guard let prefix = ["badge", "角标"].first(where: text.hasPrefix) else { continue }
+            // A tab, nonbreaking space or full-width space can separate a
+            // second, conflicting count from its label. Never match "badge3".
+            let suffix = text.dropFirst(prefix.count)
+            let field = suffix.trimmingCharacters(in: .whitespaces)
+            let colon = field.first == ":" || field.first == "："
+            guard colon || field.count < suffix.count else { continue }
+            let value = colon ? field.dropFirst().trimmingCharacters(in: .whitespaces) : field
             // Even an unsupported stamp can contradict a second field or
             // expose a number as plain artwork after the Dock badge clears.
             let folded = value.folding(options: .widthInsensitive, locale: nil)

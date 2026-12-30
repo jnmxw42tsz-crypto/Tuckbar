@@ -31,8 +31,8 @@ final class ClassicBar: NSObject {
         let tray: CGRect
         func remains(in layout: ClassicLayout) -> Bool {
             let shift = item.frame.midX < tray.midX ? layout.tray.minX - tray.minX : 0
-            return layout.hasVisibleSlot(at: item.frame) ||
-                layout.hasVisibleSlot(at: item.frame.offsetBy(dx: shift, dy: 0))
+            return layout.hasMatchingSlot(at: item.frame) ||
+                layout.hasMatchingSlot(at: item.frame.offsetBy(dx: shift, dy: 0))
         }
     }
     private var witnessed: [Witness] = []
@@ -47,6 +47,7 @@ final class ClassicBar: NSObject {
         let edge: CGFloat
         let tray: CGRect
         let right: [CGRect]
+        let otherSlots: [CGRect]
         let protectedCount: Int
     }
     private var fold: Fold?
@@ -435,7 +436,7 @@ final class ClassicBar: NSObject {
                   zip(fold.rightOwners, rightOwners).allSatisfy(confirmedRightOwner),
                   targets.allSatisfy({
                       $0.classic?.visibleInExtrasBar != true && !layout.onAnotherScreen($0.frame) &&
-                          !layout.hasVisibleSlot(at: $0.frame)
+                          !layout.hasMatchingSlot(at: $0.frame)
                   }) else { fallBack(.unverified); return }
 
             // On some hosts the proxy adopts the wide length but keeps the
@@ -445,10 +446,23 @@ final class ClassicBar: NSObject {
             let expanded = wide.maxX > bounds.maxX + 1
                 ? CGRect(x: edge - wide.width, y: wide.minY, width: wide.width, height: wide.height)
                 : wide
+            // A missing frame can also mean the button moved to a new
+            // slot on either bar. The spacer itself may cross displays.
+            func unplaced(_ item: MenuItemRef) -> Bool {
+                item.frame.isEmpty && item.classic?.visibleInExtrasBar == nil
+            }
+            let uncertain = targets.contains(where: unplaced) || parked.contains(where: unplaced)
+            guard layout.preservesRightSlots(fold.right, from: fold.edge, after: edge,
+                                             requireKnownAdditions: uncertain),
+                  !uncertain || layout.otherSlots.allSatisfy({ $0 == expanded || fold.otherSlots.contains($0) }) else {
+                row.removeAll(where: unplaced)
+                parkedCount = row.count
+                fallBack(.unverified)
+                return
+            }
             guard layout.confirmsFold(rightEdge: edge, expandedDivider: expanded,
                                        previouslyVisible: fold.targets.map { $0.frame.offsetBy(dx: shift, dy: 0) }),
-                  layout.visibleProtectedCount >= fold.protectedCount,
-                  layout.preservesRightSlots(fold.right, from: fold.edge, after: edge) else {
+                  layout.visibleProtectedCount >= fold.protectedCount else {
                 fallBack(.unverified)
                 return
             }
@@ -534,7 +548,8 @@ final class ClassicBar: NSObject {
         fold = Fold(targets: group, parked: parked, displaced: displaced, inventory: candidates,
                     rightOwners: rightOwners,
                     edge: line.maxX, tray: trayRect,
-                    right: layout.rightSlots(after: line.maxX), protectedCount: layout.visibleProtectedCount)
+                    right: layout.rightSlots(after: line.maxX), otherSlots: layout.otherSlots,
+                    protectedCount: layout.visibleProtectedCount)
         proposal = []
         button.title = ""
         button.isEnabled = false

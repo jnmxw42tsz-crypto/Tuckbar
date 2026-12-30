@@ -22,12 +22,14 @@ enum OriginalIsolation: Equatable {
         guard let slots else { return .notReady }
         let count = slots[pid, default: 0]
         guard count <= 1 else { return .unavailable }
+        var unresolved = false
         for other in slots.keys where other != pid {
-            if let name = bundle(other), name == id || hidden.contains(name) { return .unavailable }
+            guard let name = bundle(other) else { unresolved = true; continue }
+            if name == id || hidden.contains(name) { return .unavailable }
         }
-        // A live owner can briefly lose its only slot during reconstruction.
-        // Keep the existing timer, but never resolve or press an absent icon.
-        return count == 1 ? .eligible : .notReady
+        // A process lookup can miss a second instance while the bar is
+        // rebuilding. Keep the timer, but don't authorize an action yet.
+        return count == 1 && !unresolved ? .eligible : .notReady
     }
 }
 
@@ -303,6 +305,7 @@ extension MenuItems {
         guard currentOriginal(item) else { return .unavailable }
         let result = OriginalOwner.read(pid: item.pid)
         guard currentOriginal(item) else { return .unavailable }
+        if case .single(let extra) = result, !item.mayRepresentOriginal(extra.element) { return .unavailable }
         return result.isolation(id: item.bundleID, identifier: item.identifier, singleHosted: item.singleHosted,
                                 supplementary: item.isSupplementary, allowMissingOwner: allowMissingOwner)
     }
@@ -348,7 +351,8 @@ extension MenuItems {
         guard let host = originalHost(for: item, keepingHidden: hidden), shouldProceed(),
               usableFrames.contains(host.frame), let extra = OriginalOwner.read(pid: item.pid).visibleExtra,
               let button = OriginalControl(host.button, pid: item.pid, extra: false) else { return .notReady }
-        guard OriginalAnchor.compatible(item.identifier, extra.identifier),
+        guard item.mayRepresentOriginal(host.button), item.mayRepresentOriginal(extra.element),
+              OriginalAnchor.compatible(item.identifier, extra.identifier),
               OriginalAnchor.compatible(button.identifier, extra.identifier),
               OriginalAnchor.compatible(item.identifier, button.identifier),
               shouldProceed() else { return .unavailable }

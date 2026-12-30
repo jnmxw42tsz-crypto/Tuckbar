@@ -34,12 +34,13 @@ private final class SetupPanel: NSWindow {
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
-        if event.charactersIgnoringModifiers == "q" && modifiers == .command, let onQuit {
+        let key = event.charactersIgnoringModifiers?.lowercased()
+        if key == "q" && modifiers == .command, let onQuit {
             onQuit()
             return true
         }
         if (event.keyCode == 53 && modifiers.isEmpty) ||
-            (event.charactersIgnoringModifiers == "w" && modifiers == .command) {
+            (key == "w" && modifiers == .command) {
             performClose(nil)
             return true
         }
@@ -77,9 +78,11 @@ final class SetupWindow: NSObject, NSWindowDelegate {
 
     var isVisible: Bool { window.isVisible || window.isMiniaturized }
     private var overview: OverviewState?
+    private var presentation = 0
     var isOverview: Bool { overview != nil }
 
     func present(_ page: SetupPage) {
+        presentation &+= 1
         render(page)
         bringForward()
     }
@@ -93,10 +96,14 @@ final class SetupWindow: NSObject, NSWindowDelegate {
 
     private func render(_ page: SetupPage) {
         if case let .overview(state) = page { overview = state } else { overview = nil }
+        // A permission grant or tray recovery can dismiss a prompt while
+        // its action is queued. Never deliver it to a later presentation.
+        let token = presentation
+        let current = { [weak self] in self?.presentation == token ? self : nil }
         let host = NSHostingView(rootView: SetupContent(
-            page: page, onCancel: { [weak self] in self?.cancel() },
-            onAuthorize: onAuthorize, onRetry: onRetry, onQuit: onQuit,
-            onOverview: onOverview
+            page: page, onCancel: { current()?.cancel() },
+            onAuthorize: { current()?.onAuthorize() }, onRetry: { current()?.onRetry() },
+            onQuit: { current()?.onQuit() }, onOverview: { current()?.onOverview($0) }
         ))
         let size = host.fittingSize
         if #available(macOS 13, *) { host.sizingOptions = [] }
@@ -121,6 +128,7 @@ final class SetupWindow: NSObject, NSWindowDelegate {
     }
 
     func dismiss() {
+        presentation &+= 1
         overview = nil
         window.close()
     }

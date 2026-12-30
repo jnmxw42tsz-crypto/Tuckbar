@@ -120,6 +120,10 @@ enum OrganizerPolicyTests {
             exit(1)
         }
         precondition(entries([copy, first, literal], paused: true).map(\.name) == colliding.map(\.name))
+        for item in [copy, first, literal] {
+            precondition(colliding.first { $0.id == item.bundleID }?.originalName == item.name,
+                         "A display suffix must not change the app's searchable name")
+        }
     }
 
     private static func testPlacement() {

@@ -14,8 +14,8 @@ final class Visibility {
         var completion: (Bool) -> Void
     }
 
-    /// Remember the exact filter from before the click. A newly launched
-    /// app must not be admitted just because the user opened one icon.
+    /// Remember the filter from before the click. Only always-visible
+    /// meter helpers can join this list during a temporary reveal.
     private struct Baseline {
         let bundle: String
         let allowlist: Set<String>
@@ -154,6 +154,9 @@ final class Visibility {
 
     private func stage(_ change: Change, allowed: Set<String>, hidden: Set<String>,
                        completion: @escaping (Bool) -> Void) {
+        // A meter can launch after the saved filter was created. Its
+        // exemption applies to both the reveal and every return attempt.
+        let allowed = allowed.union(meterIDs)
         let next = TBMenuVisibility()
         pending = Request(handle: next, change: change, allowlist: allowed, hidden: hidden, completion: completion)
         let expiry = DispatchWorkItem { [weak self, weak next] in

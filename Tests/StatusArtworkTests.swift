@@ -600,7 +600,9 @@ enum StatusArtworkTests {
                      ["badge 3", "角标：０"], ["badge 3", "badge 100"],
                      ["badge 3", "角标： ０"], ["Badge:  4", "badge 3"],
                      ["badge 3", "Badge:0"], ["Badge:\t0", "badge 3"], ["badge 3", "角标: 0"],
-                     ["Badge：０", "badge 3"], ["badge 3", "Badge:\u{a0}0"]] {
+                     ["Badge：０", "badge 3"], ["badge 3", "Badge:\u{a0}0"],
+                     ["badge 3", "Badge\t0"], ["角标　０", "badge 3"],
+                     ["badge 3", "Badge\u{a0}4"], ["角标  ： 0", "badge 3"]] {
             for previous in [nil, stamped] {
                 check(ArtworkFrame(owner: weChat, data: plain, imageLabels: pair, previous: previous) == nil,
                       "Do not show disputed numeric artwork as a plain glyph or a confirmed count: \(pair).")
@@ -610,6 +612,8 @@ enum StatusArtworkTests {
         }
         check(imageMark(["badge 3", "角标：３"], owner: weChat) == .embeddedCount("3"),
               "A duplicate field in full-width characters agrees with an explicit count.")
+        check(imageMark(["badge 3", "badges 0", "角标数 0", "badge0"], owner: weChat) == .embeddedCount("3"),
+              "Only a complete badge prefix with a separator can contradict a numeric stamp.")
         for raw in ["badge 100", "角标：９"] {
             check(ArtworkFrame(owner: weChat, data: plain, imageLabels: [raw]) == nil,
                   "An unsupported numeric stamp must not pass through as plain artwork.")

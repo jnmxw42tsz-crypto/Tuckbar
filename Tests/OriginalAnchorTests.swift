@@ -67,6 +67,12 @@ enum OriginalAnchorTests {
         check(state([1: 1, 3: 1]) == .unavailable && state([3: 1]) == .unavailable,
               "A second process with the same bundle is a conflict")
         check(state([1: 1], hidden: [selected]) == .unavailable, "Selected icon is still filtered")
+        guard state([1: 1, 5: 1]) == .notReady else {
+            print("FAIL: an unresolved owner allowed a temporary click before isolation was established")
+            exit(1)
+        }
+        check(state([1: 1, 5: 1, 2: 1]) == .unavailable && state([1: 1, 3: 1, 5: 1]) == .unavailable,
+              "A confirmed conflict takes precedence over any unknown owner")
     }
 
     private struct Extra: OriginalExtra {

@@ -7,6 +7,7 @@ private struct Extra: OwnerExtra, DirectPressTarget, Equatable {
     var identifier = ""
     var owner: String?
     var knownButtons = Set<Int>()
+    var originalOwner: Int? = 1
     var bundleID: String { owner ?? "example.\(pid)" }
     func sameElement(as other: Extra) -> Bool { pid == other.pid && button == other.button }
 }
@@ -270,10 +271,116 @@ enum InventoryTests {
         }
         check(changed.updating(different.items, hidden: [], confirming: different.confirm).items == [reassigned],
               "A repeated change can still confirm the new button")
+        let newA = Extra(pid: 1, button: 7, identifier: "alpha")
+        let partialDisplay = BarInventory(items: [liveB, newA], slots: [1: 2], live: false)
+        let oldPair = [liveA, liveB]
+        let interruptedSwap = partialDisplay.updating(oldPair, hidden: [liveA.bundleID])
+        guard interruptedSwap.items == oldPair else {
+            print("FAIL: a partial display read replaced a hidden button while retaining the same slot count")
+            exit(1)
+        }
+        check(interruptedSwap.unresolved && interruptedSwap.confirm.isEmpty,
+              "An interrupted display cannot confirm a substitution")
+        let allDisplays = BarInventory(items: [liveB, newA], slots: [1: 2], live: true)
+        check(allDisplays.updating(interruptedSwap.items, hidden: [liveA.bundleID]).items == [newA, liveB],
+              "The next complete display can publish the replacement")
         checkHiddenGroups(check)
         checkRebuiltExtra(check)
+        checkRebuiltHistory(check)
         checkKnownSiblings(check)
+        checkRebuiltOrder(check)
         print("Automatic grouping passed \(checks) checks.")
+    }
+
+    private static func checkRebuiltOrder(_ check: (Bool, String) -> Void) {
+        let left = Extra(pid: 7, button: 1, identifier: "left")
+        let right = Extra(pid: 7, button: 2, identifier: "right")
+        let newLeft = Extra(pid: 7, button: 3, identifier: "left")
+        let newRight = Extra(pid: 7, button: 4, identifier: "right")
+        let added = Extra(pid: 7, button: 5, identifier: "added")
+        let other = Extra(pid: 8, button: 1, identifier: "right")
+        let row = [left, other, right]
+        let hidden: Set = [left.bundleID]
+        func refresh(_ batch: [Extra], concealed: Bool = true) -> [Extra] {
+            let current = BarInventory(items: batch + [other], slots: [7: batch.count, 8: 1], live: true)
+            return current.updating(row, hidden: concealed ? hidden : []).items
+        }
+        let reversed = [newRight, newLeft]
+        let larger = BarInventory.addingSiblings(to: row, from: [added] + reversed, requested: [7: left.bundleID])
+        var problems = [String]()
+        if refresh(reversed) != [newLeft, other, newRight] { problems.append("hidden siblings swapped") }
+        if refresh(reversed, concealed: false) != [newLeft, other, newRight] { problems.append("visible siblings swapped") }
+        if refresh([newRight, added]) != [added, other, newRight] { problems.append("unnamed gap took right button") }
+        if larger != [newLeft, other, newRight, added] { problems.append("growth changed existing row positions") }
+        guard problems.isEmpty else {
+            print("FAIL: rebuilt menu buttons: " + problems.joined(separator: ", "))
+            exit(1)
+        }
+        check(refresh([right, newLeft]) == [newLeft, other, right],
+              "Reserve retained handles before assigning a rebuilt button")
+        let duplicate = Extra(pid: 7, button: 6, identifier: "right")
+        check(refresh([newRight, duplicate]) == [newRight, other, duplicate],
+              "A duplicate identifier cannot reserve either position")
+        check(refresh([right, newRight]) == [newRight, other, right],
+              "A surviving handle outranks an ambiguous label")
+    }
+
+    private static func checkRebuiltHistory(_ check: (Bool, String) -> Void) {
+        let selected = Extra(pid: 42, button: 1, identifier: "tray", knownButtons: [1, 2])
+        let inherited = Extra(pid: 42, button: 2, identifier: "tray", knownButtons: [2])
+        let rebuilt = Extra(pid: 42, button: 3, identifier: "tray", knownButtons: [3])
+        let owners = [selected.pid: selected.bundleID]
+        var groups = HiddenMenuGroups<Extra>()
+        func read(_ old: Extra, _ current: Extra) -> Extra? {
+            groups.updating([old], complete: [current], requested: owners)?.first
+        }
+        check(read(selected, rebuilt) == nil, "One read still cannot replace a hidden button")
+        guard let next = read(selected, rebuilt), next.button == rebuilt.button else {
+            fatalError("Two complete reads should accept the newly rebuilt button")
+        }
+        let host = BarInventory(items: [rebuilt], slots: [42: 1], live: true)
+        let visible = host.updating([selected], hidden: []).items[0]
+        let offered = next.replacement(in: [inherited])
+        let once = read(next, inherited), twice = read(next, inherited)
+        guard offered == nil, once == nil, twice == nil, visible.replacement(in: [inherited]) == nil else {
+            print("FAIL: a retired sibling took over after a legitimate same-ID rebuild")
+            exit(1)
+        }
+        check(next.knownButtons == [2, 3] && visible.knownButtons == [2, 3],
+              "Only sibling history follows a verified replacement")
+        check(next.replacement(in: [selected])?.button == 1,
+              "The old handle itself can return without being mistaken for a sibling")
+        let extra = Extra(pid: 42, button: 4, identifier: "other", knownButtons: [3, 4])
+        var joining = rebuilt
+        joining.knownButtons = [3, 4]
+        let grown = BarInventory.addingSiblings(to: [selected], from: [extra, joining], requested: owners)
+        check(grown[0].knownButtons == [2, 3, 4] && grown[1] == extra,
+              "A verified growth keeps both the earlier and newly identified siblings")
+        var duplicate = selected
+        duplicate.knownButtons = [1, 2, 5]
+        let ambiguous = Extra(pid: 42, button: 5, identifier: "tray", knownButtons: [1, 2, 5])
+        let twins = Extra(pid: 42, button: 6, identifier: "tray", knownButtons: [6])
+        let paired = BarInventory(items: [rebuilt, twins], slots: [42: 2], live: true)
+        check(paired.updating([duplicate], hidden: [selected.bundleID]).items == [rebuilt, twins],
+              "Do not transfer history to a non-unique new identifier")
+        let mixed = BarInventory(items: [rebuilt, extra], slots: [42: 2], live: true)
+        check(mixed.updating([duplicate, ambiguous], hidden: [selected.bundleID]).items == [rebuilt, extra],
+              "Do not transfer history from a non-unique old identifier")
+        for launch: Int? in [nil, 2] {
+            var foreign = rebuilt
+            foreign.originalOwner = launch
+            let newBar = BarInventory(items: [foreign], slots: [42: 1], live: true)
+            check(newBar.updating([selected], hidden: []).items == [foreign],
+                  "An unverified or restarted process cannot inherit a retired sibling")
+            check(read(selected, foreign) == nil && read(selected, foreign) == nil && groups.confirming.isEmpty,
+                  "Hidden replacement cannot cross launches or lose ownership evidence")
+        }
+        var unresolved = selected, anonymousLaunch = rebuilt
+        unresolved.originalOwner = nil
+        anonymousLaunch.originalOwner = nil
+        let noLaunch = BarInventory(items: [anonymousLaunch], slots: [42: 1], live: true)
+        check(noLaunch.updating([unresolved], hidden: []).items == [anonymousLaunch],
+              "Two unknown launches never establish continuity by PID alone")
     }
 
     private static func checkKnownSiblings(_ check: (Bool, String) -> Void) {
@@ -289,7 +396,9 @@ enum InventoryTests {
         }
         check(read([first], [inherited]) == nil && read([first], [inherited]) == nil && groups.confirming.isEmpty,
               "A known sibling cannot inherit a missing button's ID even after two readings")
-        check(read([first], [rebuilt]) == nil && read([first], [rebuilt]) == [rebuilt],
+        var rebuiltWithHistory = rebuilt
+        rebuiltWithHistory.knownButtons = [2, 3]
+        check(read([first], [rebuilt]) == nil && read([first], [rebuilt]) == [rebuiltWithHistory],
               "A genuinely new handle still replaces a lone named extra after two readings")
 
         // After a confirmed retirement the survivor still knows which
@@ -313,8 +422,30 @@ enum InventoryTests {
         check(read(visible, visible) == nil && groups.isVerified(visible), "Verify the original pair")
         check(read(visible, [anchor, inherited]) == nil && read(visible, [inherited, anchor]) == nil &&
               groups.confirming.isEmpty, "The replacement must be new to the missing button")
-        check(read(visible, [rebuilt, anchor]) == nil && read(visible, [anchor, rebuilt]) == [rebuilt, anchor],
+        rebuiltWithHistory.knownButtons = [2, 3, 4]
+        check(read(visible, [rebuilt, anchor]) == nil && read(visible, [anchor, rebuilt]) == [rebuiltWithHistory, anchor],
               "A legitimate replacement keeps its place across reordered complete readings")
+
+        // A refresh can omit a retired button from the new handle set.
+        // Losing that history lets it later assume a survivor's identity.
+        let live = BarInventory(items: [only], slots: [first.pid: 1], live: true)
+        let refreshed = live.updating(smaller, hidden: [first.bundleID]).items
+        let left = Extra(pid: 7, button: 1, identifier: "first", knownButtons: [1, 3])
+        let third = Extra(pid: 7, button: 3, identifier: "third", knownButtons: [1, 3])
+        let expanded = read(smaller, [third, left])!
+        let stale = [inherited, third]
+        var problems = [String]()
+        if refreshed[0].replacement(in: [inherited]) != nil { problems.append("host refresh") }
+        if expanded[0].replacement(in: stale) != nil { problems.append("added sibling") }
+        if read(expanded, stale) != nil || read(expanded, stale) != nil { problems.append("hidden owner sweep") }
+        guard problems.isEmpty else {
+            print("FAIL: retired sibling took over the surviving button after " + problems.joined(separator: ", "))
+            exit(1)
+        }
+        check(expanded[0].replacement(in: [Extra(pid: 7, button: 3, identifier: "first")]) == nil,
+              "Keep the newly observed sibling too")
+        check(expanded[0].replacement(in: [Extra(pid: 7, button: 4, identifier: "first")]) != nil,
+              "A genuinely unseen replacement can still be verified")
     }
 
     private static func checkRebuiltExtra(_ check: (Bool, String) -> Void) {

@@ -8,6 +8,7 @@ private struct Button: DirectPressTarget, Equatable {
     let handle: Int
     var button: Int { handle }
     var knownButtons = Set<Int>()
+    var originalOwner: Int? = 1
 
     init(_ handle: Int, pid: pid_t = 7, owner: String = "example.app", id: String = "menu") {
         self.handle = handle
@@ -38,7 +39,45 @@ enum DirectPressTests {
             print("FAIL: a previous sibling inherited the stale button's action and artwork identity")
             exit(1)
         }
-        check(multi.replacement(in: [fresh, sibling]) == fresh, "A new unique handle is a valid replacement")
+        guard let rebuilt = multi.replacement(in: [fresh, sibling]), rebuilt.handle == fresh.handle,
+              rebuilt.replacement(in: [renamedSibling]) == nil else {
+            print("FAIL: a verified new handle forgot its predecessor's sibling")
+            exit(1)
+        }
+        check(!rebuilt.knownButtons.contains(original.handle) && rebuilt.replacement(in: [original]) != nil,
+              "The original can return without inheriting a sibling's exclusion")
+        var relaunched = fresh
+        relaunched.originalOwner = 2
+        check(multi.replacement(in: [relaunched]) == nil, "A PID and bundle can outlive the old launch")
+        var unknown = fresh
+        unknown.originalOwner = nil
+        check(multi.replacement(in: [unknown]) == nil, "A verified owner must stay verified")
+        // A long-lived button can see an unbounded number of short-lived
+        // siblings. Once the history fills, a new handle cannot be trusted.
+        var longLived = multi
+        func refresh(_ button: Button) -> Button {
+            let bar = BarInventory(items: [button], slots: [button.pid: 1], live: true)
+            return bar.updating([longLived], hidden: []).items.last!
+        }
+        for handle in 4...200 {
+            var update = original
+            update.knownButtons = [original.handle, handle]
+            longLived = refresh(update)
+        }
+        guard longLived.replacement(in: [renamedSibling]) == nil else {
+            print("FAIL: a long-lived button accepted a retired sibling after repeated refreshes")
+            exit(1)
+        }
+        check(longLived.knownButtons.count <= 65 && longLived.replacement(in: [fresh]) == nil,
+              "Bound the history without accepting a forgotten handle")
+        check(ClassicMenu.match(longLived, in: [original], canReplace: true) == original,
+              "The verified original remains usable after repeated sibling changes")
+        let overflow = refresh(fresh)
+        check(overflow.handle == fresh.handle && !overflow.knownButtons.contains(original.handle) &&
+              overflow.replacement(in: [Button(201)]) == nil, "Rebuilding cannot reset a full history")
+        for other in [relaunched, unknown, Button(1, pid: 8), Button(1, owner: "other.app"), Button(1, id: "other")] {
+            check(refresh(other) == other, "Do not share history across distinct controls")
+        }
         check(original.replacement(in: [original]) == nil, "Never repeat the original handle")
         check(original.replacement(in: [original, fresh]) == nil, "Old and new handles coexist")
         for changed in ["other", ""] {

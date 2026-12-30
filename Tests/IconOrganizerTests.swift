@@ -9,6 +9,15 @@ private final class ComposingEditor: NSTextView {
     override func hasMarkedText() -> Bool { true }
 }
 
+private final class OrganizerCommand: NSEvent {
+    var key = ""
+    override var type: NSEvent.EventType { .keyDown }
+    override var modifierFlags: NSEvent.ModifierFlags { [.command, .capsLock] }
+    override var charactersIgnoringModifiers: String? { key }
+    override var characters: String? { key }
+    override var keyCode: UInt16 { key.lowercased() == "r" ? 15 : 3 }
+}
+
 @main
 @MainActor
 enum IconOrganizerTests {
@@ -48,6 +57,21 @@ private extension IconOrganizer {
         ui.checkInteraction(app, locked, chat, moves: { moves }, refreshes: { refreshes })
         ui.checkSpecificResults(app, locked: locked, chat: chat, moves: { moves })
         ui.checkDragStart(app)
+        let commands = OrganizerWindow(contentRect: .zero, styleMask: [.titled, .closable],
+                                       backing: .buffered, defer: true)
+        var finds = 0, reloads = 0
+        commands.onFind = { finds += 1 }
+        commands.onRefresh = { reloads += 1 }
+        for text in ["F", "R", "f", "r"] {
+            let event = OrganizerCommand()
+            event.key = text
+            _ = commands.performKeyEquivalent(with: event)
+        }
+        guard finds == 2 && reloads == 2 else {
+            print("FAIL: Caps Lock disabled organizer commands", finds, reloads)
+            exit(1)
+        }
+        IconOrganizerTests.check(!commands.isVisible, "Organizer commands run offscreen")
     }
 
     func checkDragStart(_ app: Entry) {
@@ -101,9 +125,54 @@ private extension IconOrganizer {
             if bar.selectedEntry?.id != locked.id || drawer.selectedEntry != nil {
                 failures.append("A movable partial name displaced the exact locked app")
             }
+            // A Chinese input method can commit full-width Latin letters
+            // and punctuation. An exact ID still outranks a helper on the left.
+            update([helper, chat])
+            search.stringValue = "ｃｏｍ．ｔｅｓｔ．ｃｈａｔ"
+            _ = control(search, textView: editor, doCommandBy: selector)
+            if drawer.selectedEntry?.id != chat.id || bar.selectedEntry != nil {
+                failures.append("Full-width ID selected \(bar.selectedEntry?.id ?? "nothing") instead of \(chat.id)")
+            }
+            // Duplicate app names acquire the bundle suffix in OrganizerPolicy.
+            // Both exact hits are locked. The partial hit must not become
+            // a keyboard move target just because it is movable.
+            let exact = ["one", "two"].map { suffix in
+                Entry(id: "test." + suffix, name: "Reader · test." + suffix, icon: app.icon,
+                      inDrawer: true, note: "Waiting", movable: false, appName: "Reader")
+            }
+            let partial = Entry(id: "test.helper", name: "Reader Helper", icon: app.icon,
+                                inDrawer: false, note: nil, movable: true)
+            update([partial] + exact)
+            search.stringValue = "Reader"
+            _ = control(search, textView: editor, doCommandBy: selector)
+            if drawer.selectedEntry?.id != exact[0].id || bar.selectedEntry != nil {
+                failures.append("Appending IDs let a helper displace both exact Reader results")
+            }
+            let selected = drawer.selectedEntry?.id
+            search.stringValue = app.id
+            if control(search, textView: ComposingEditor(), doCommandBy: selector) ||
+                drawer.selectedEntry?.id != selected {
+                failures.append("The organizer consumed a command while input was still marked")
+            }
         }
         search.stringValue = ""
         filterChanged()
+        update([app, chat])
+        window.makeFirstResponder(bar.table)
+        bar.table.selectRowIndexes([0], byExtendingSelection: false)
+        let qualified = Entry(id: app.id, name: app.name + " · " + app.id, icon: app.icon,
+                              inDrawer: false, note: nil, movable: true, appName: app.name)
+        let twin = Entry(id: "com.test.other", name: "Reader · com.test.other", icon: app.icon,
+                         inDrawer: false, note: nil, movable: true, appName: app.name)
+        update([twin, qualified, chat])
+        if bar.selectedEntry?.id != app.id || window.firstResponder !== bar.table {
+            failures.append("A namesake arriving during refresh lost the existing keyboard target")
+        }
+        bar.table.selectRowIndexes([1], byExtendingSelection: false)
+        update([app, chat])
+        if bar.selectedEntry?.id != app.id {
+            failures.append("Removing a disambiguating suffix dropped a stable selection")
+        }
         update([app, helper])
         // Reuse one actual cell as an NSTableView can do during a reload.
         // An outstanding press belongs to the control that began tracking it.

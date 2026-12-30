@@ -23,18 +23,21 @@ final class NSRunningApplication: NSObject {
     override var hash: Int { launch * 10 + Int(processIdentifier) }
 }
 
-struct MenuItemRef {
+struct MenuItemRef: DirectPressTarget {
     let pid: pid_t
     let button: AXUIElement
     let identifier: String
     let originalOwner: NSRunningApplication?
     struct Origin { let application: NSRunningApplication }
     let classic: Origin?
+    var knownButtons = Set<AXUIElement>()
+    var isSupplementary = false
     var bundleID: String { (originalOwner ?? classic!.application).bundleIdentifier! }
 
     init(_ pid: pid_t, _ button: Int, _ name: String = "item", classic: Bool = false) {
         self.pid = pid
         self.button = button
+        knownButtons = [button]
         identifier = name
         let app = NSRunningApplication(processIdentifier: pid)!
         originalOwner = classic ? nil : app
@@ -65,10 +68,17 @@ enum ArtworkReader {
     static var image: Data?
     static var labels: [String] = []
     static var reads = 0
+    static var alternate: AXUIElement?
     static func read(_ item: MenuItemRef, previous: Frame?, deadline: DispatchTime, ticket: Progress,
                      allowAlias: Bool, extras: inout [pid_t: [MenuItemRef]],
                      disputedPixels: (ArtworkDispute) -> Void) -> Frame? {
         reads += 1
+        // A lone alternate with this button's identifier. The original
+        // discovery can predate the appearance of another button.
+        if let alternate {
+            let candidate = MenuItemRef(item.pid, alternate, item.identifier)
+            guard allowAlias, !item.isSupplementary, item.replacement(in: [candidate]) != nil else { return nil }
+        }
         return Frame(owner: item.bundleID, data: image, imageLabels: labels, previous: previous,
                      disputedPixels: disputedPixels)
     }
@@ -122,6 +132,44 @@ enum LiveArtworkTests {
         for classic in [false, true] {
             let blue = CGColor(red: 0, green: 0, blue: 1, alpha: 1)
             let red = CGColor(red: 1, green: 0, blue: 0, alpha: 1)
+            let original = MenuItemRef(1, 30, "chat", classic: classic)
+            var refreshed = original
+            refreshed.knownButtons.insert(31)
+            ArtworkReader.image = icon(blue)
+            ArtworkReader.alternate = 31
+            MenuAccess.hold = true
+            show([original])
+            MenuAccess.hold = false
+            center.watch([refreshed])
+            MenuAccess.late?()
+            MenuAccess.late = nil
+            check(drawer.shown.isEmpty, "Late alias survived discovery of a sibling")
+            center.sampleAgain()
+            check(drawer.shown.isEmpty, "A known sibling supplied alternate artwork to an open row")
+            center.watch([original, MenuItemRef(1, 31, "other", classic: classic)])
+            check(drawer.shown.isEmpty, "A newly watched sibling inherited the original's dot")
+            center.watch([original])
+            check(drawer.shown.isEmpty, "Dropping a sibling from the watch list let it supply artwork")
+            ArtworkReader.alternate = 32
+            center.sampleAgain()
+            check(drawer.shown[0]?.mark == .blueDot, "A distinct new alternate should remain usable")
+            var supplementary = original
+            supplementary.isSupplementary = true
+            center.watch([supplementary])
+            check(drawer.shown.isEmpty, "An extras-bar button looked up another alternate")
+            ArtworkReader.alternate = nil
+            center.sampleAgain()
+            check(drawer.shown[0]?.mark == .blueDot, "The verified button lost its own direct image")
+            center.stop()
+            let oldButton = MenuItemRef(1, 31, "chat", classic: classic)
+            NSRunningApplication.generation += 1
+            let relaunched = MenuItemRef(1, 30, "chat", classic: classic)
+            ArtworkReader.alternate = 31
+            show([relaunched])
+            center.watch([oldButton, relaunched])
+            check(drawer.shown[0]?.mark == .blueDot, "An exited process blocked an alias after PID reuse")
+            ArtworkReader.alternate = nil
+            center.stop()
             for (pid, ink, dot, mark) in [(pid_t(1), blue, "blue dot", ArtworkMark.blueDot),
                                           (pid_t(2), red, "red dot", .redDot)] {
                 let a = MenuItemRef(pid, 10, classic: classic)

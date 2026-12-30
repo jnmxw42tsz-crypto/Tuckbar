@@ -180,7 +180,8 @@ private final class ClassicBar {
 
 private final class BarChanges {
     static var starts = 0
-    init(onChange: @escaping () -> Void, onPoll: @escaping () -> Void) {}
+    let onPoll: () -> Void
+    init(onChange: @escaping () -> Void, onPoll: @escaping () -> Void) { self.onPoll = onPoll }
     private(set) var sampling = false
     func start() { Self.starts += 1; sampling = true }
     func stop() { sampling = false }
@@ -230,6 +231,7 @@ final class IconOrganizer {
         let inDrawer: Bool
         let note: String?
         let movable: Bool
+        var appName: String? = nil
     }
     let move: (String, Bool) -> Void
     let refresh: () -> Void
@@ -539,6 +541,7 @@ private enum OrganizerControllerTests {
             AppController.testMeterRefresh(defaults: defaults, meterID: id)
         }
         AppController.testLateMeterAllowlist(defaults: defaults)
+        AppController.testQuietMeterChanges(defaults: defaults)
         AppController.testLiveOrganizer(defaults: defaults)
         AppController.testOwnerChanges(defaults: defaults)
         AppController.testHostedAnchors(defaults: defaults)
@@ -597,6 +600,20 @@ private extension AppController {
         NSApp.modalWindow = NSObject()
         alternate.invokeTray(options: false)
         precondition(!alternate.openAfterDiscovery, "A modal window must keep keyboard focus")
+        NSApp.modalWindow = nil
+        for choosingFile in [true, false] {
+            alternate.requestingNativeAccess = choosingFile
+            NSApp.modalWindow = choosingFile ? nil : NSObject()
+            alternate.openAfterDiscovery = true
+            alternate.showOverview()
+            if alternate.setup.isVisible || !alternate.openAfterDiscovery {
+                print("FAIL: reopening Tuckbar interrupted a file picker or modal alert", choosingFile)
+                alternate.setup.dismiss()
+                exit(1)
+            }
+            alternate.openAfterDiscovery = false
+        }
+        alternate.requestingNativeAccess = false
         NSApp.modalWindow = nil
         precondition(!alternate.openAfterDiscovery && !alternate.rowShortcut.requested)
         alternate.invokeTray(options: false)
@@ -947,6 +964,82 @@ private extension AppController {
             return controller
         }
         var failures = 0
+        // An unrelated workspace event can overlap a missing PID lookup.
+        // The untouched host still hides this exact launch and cannot
+        // rediscover it by scanning visible slots.
+        let transient = filtered()
+        transient.recentOwners = transient.currentOwners()
+        transient.drawer.isVisible = true
+        NSRunningApplication.unavailablePID = item.pid
+        transient.appsChanged()
+        precondition(transient.chosenItems.isEmpty && !transient.drawer.isVisible,
+                     "Never offer an actionable row without a fresh process lookup")
+        NSRunningApplication.unavailablePID = nil
+        if transient.chosenItems.map(\.bundleID) != [item.bundleID] {
+            print("FAIL: a transient PID lookup discarded a still-hidden, independently verified launch")
+            failures += 1
+        }
+        let writes = TBMenuVisibility.requests!.count
+        transient.rescan?.perform()
+        DispatchQueue.main.nextRead()
+        DispatchQueue.main.runPendingReads()
+        precondition(transient.managedHidden == [item.bundleID] && transient.badges.watched == [item.bundleID])
+        precondition(TBMenuVisibility.requests!.count == writes, "A brief gap must not toggle the filter")
+        NSRunningApplication.unavailablePID = item.pid
+        NSRunningApplication.running = [NSRunningApplication(item.bundleID, item.pid), host]
+        transient.appsChanged()
+        precondition(transient.catalog.isEmpty && transient.badges.watched.isEmpty)
+        NSRunningApplication.unavailablePID = nil
+        NSRunningApplication.running = [owner, host]
+        transient.applicationWillTerminate(quit)
+
+        // A slow unrelated owner holds the batch open. An already readable
+        // newcomer stays in the top bar until a filter actually hides it.
+        let staged = filtered()
+        let newcomer = NSRunningApplication("test.readable", 716004)
+        let pending = NSRunningApplication("test.pending", 716005)
+        NSRunningApplication.running += [newcomer, pending]
+        let fresh = MenuItemRef(bundleID: newcomer.bundleIdentifier!, pid: newcomer.processIdentifier,
+                                identifier: "fresh", originalOwner: newcomer)
+        MenuAccess.visible = [fresh]
+        MenuAccess.slotOverride = [fresh.pid: 1, pending.processIdentifier: 1]
+        staged.refreshNeeded = true
+        staged.rescanRunningApps()
+        DispatchQueue.main.nextRead()
+        precondition(staged.phase == .ready && staged.rescan != nil && staged.managedHidden == [item.bundleID])
+        if staged.chosenItems.map(\.bundleID) != [item.bundleID] || staged.overviewState().icons.count != 1 {
+            print("FAIL: a visible app appeared in the second row before the pending scan committed")
+            failures += 1
+        }
+        MenuAccess.slotOverride = nil
+        staged.rescan?.perform()
+        DispatchQueue.main.nextRead()
+        precondition(staged.managedHidden == [item.bundleID, fresh.bundleID])
+        precondition(staged.chosenItems.map(\.bundleID) == staged.badges.watched && staged.badges.watched.count == 2)
+        staged.applicationWillTerminate(quit)
+        DispatchQueue.main.runPendingReads()
+        NSRunningApplication.running = [owner, host]
+        MenuAccess.visible = []
+
+        // Access can be revoked during the settling delay or after AX
+        // snapshots a previously hidden group, with no change to its filter.
+        for duringRead in [false, true] {
+            let scanning = filtered()
+            scanning.refreshNeeded = true
+            scanning.rescanRunningApps()
+            let before = MenuAccess.scans
+            if duringRead { MenuAccess.beforeReply = { NSApp.trusted = false } }
+            else { NSApp.trusted = false }
+            DispatchQueue.main.nextRead()
+            if scanning.phase != .permission || scanning.visibility.isFiltering || scanning.refreshInFlight ||
+                !scanning.badges.watched.isEmpty || (!duringRead && MenuAccess.scans != before) {
+                print("FAIL: access loss during a rescan left old targets active", duringRead)
+                failures += 1
+            }
+            scanning.applicationWillTerminate(quit)
+            NSApp.trusted = true
+            DispatchQueue.main.runPendingReads()
+        }
         let duringAction = filtered()
         duringAction.transition(to: .opening)
         duringAction.layoutChanged()
@@ -1534,6 +1627,18 @@ private extension AppController {
         // respect both choices. An explicit retry releases exactly one hold
         // even though neither app was ever pinned by these external changes.
         store.externalChange(hidden: [b])
+        // The organizer can observe a manual switch change first. Retire
+        // the old open row and its badge immediately, without writing a
+        // switch or waiting for the next discovery cycle.
+        controller.drawer.isVisible = true
+        controller.updateOrganizer()
+        guard !controller.drawer.isVisible, controller.badges.watched == [b],
+              controller.chosenItems.map(\.bundleID) == [b],
+              window.entries.filter(\.inDrawer).map(\.id) == [b] else {
+            print("FAIL: manual re-enable left the old drawer or its unread count active")
+            exit(1)
+        }
+        store.verify(hidden: [b], writes: 6)
         refresh([first])
         check([b], writes: 6)
         refresh([first])
@@ -1846,7 +1951,7 @@ private extension AppController {
             MenuItems.isolated = nil
         }
         for id in ["com.cloudflare.1dot1dot1dot1.macos", "com.jlcodes.cockpit-tools"] {
-            let owner = NSRunningApplication(id, 720003)
+            let owner = NSRunningApplication(id, 720003, id.contains("cockpit") ? nil : URL(fileURLWithPath: "/test/Owner.app"))
             NSRunningApplication.running = [host, friend, owner]
             let item = MenuItemRef(bundleID: id, pid: owner.processIdentifier, identifier: "button", originalOwner: owner)
             MenuItems.isolated = item
@@ -1913,6 +2018,29 @@ private extension AppController {
                 }
             }
             MenuItems.lostFinalSlot = false
+            // An unrelated launch and a temporarily incomplete application
+            // list must not pull the original out from under its own menu.
+            app.recentOwners = app.currentOwners()
+            app.activate(item, secondary: false)
+            DispatchQueue.main.nextRead()
+            let timer = app.activationWatchdog
+            let exposed = TBMenuVisibility.requests!.count
+            NSWorkspace.shared.omittedPID = item.pid
+            NSRunningApplication.running.append(NSRunningApplication("test.other", 720005,
+                                                    URL(fileURLWithPath: "/test/Other.app")))
+            app.appsChanged()
+            NSWorkspace.shared.omittedPID = nil
+            app.appsChanged()
+            precondition(app.phase == .temporary && app.activationWatchdog === timer)
+            precondition(app.managedHidden == [companion.bundleID] && TBMenuVisibility.requests!.count == exposed)
+            // An additional instance may not yet have an application URL.
+            // Even if discovery's PID set is unchanged, stop exposing both.
+            NSRunningApplication.running.append(NSRunningApplication(id, 720006))
+            app.appsChanged()
+            precondition(app.phase == .ready && app.managedHidden == both && app.temporaryBundle == nil)
+            precondition(timer?.isCancelled == true && TBMenuVisibility.requests!.count == exposed + 1)
+            NSRunningApplication.running = [host, friend, owner]
+            DispatchQueue.main.nextRead()
             // A second instance invalidates the preflight. It must never
             // authorize even a temporary slot, let alone a hidden press.
             let count = MenuItems.actions.count, writes = TBMenuVisibility.requests!.count
@@ -1947,7 +2075,11 @@ private extension AppController {
             if major != 27 {
                 app.classic = ClassicBar()
                 app.classicRow = [item]
+            } else {
+                TBMenuVisibility.requests = []
+                app.visibility.apply([id], keeping: app.pins) { precondition($0) }
             }
+            defer { app.visibility.restore(); TBMenuVisibility.requests = nil }
             app.catalog = [item]
             app.recentOwners = app.currentOwners()
             app.phase = .ready
@@ -2071,6 +2203,9 @@ private extension AppController {
         let app = AppController(defaults: defaults)
         app.phase = .ready
         let first = MenuItemRef(bundleID: id, pid: pid, identifier: id, isSupplementary: true, originalOwner: original)
+        TBMenuVisibility.requests = []
+        app.visibility.apply([id], keeping: app.pins) { precondition($0) }
+        defer { app.visibility.restore(); TBMenuVisibility.requests = nil }
         let second = MenuItemRef(bundleID: id, pid: pid, identifier: "extra", isSupplementary: true, originalOwner: original)
         app.catalog = [first, second]
         _ = app.hiddenGroups.updating(app.catalog, complete: app.catalog, requested: [pid: id])
@@ -2268,6 +2403,68 @@ private extension AppController {
         print("Open organizer followed iStat launch and paused app exits on simulated macOS 26, 27 and 28.")
     }
 
+    // Workspace notifications can precede the list they describe, or be
+    // coalesced when a helper relaunches. Never wait for a second event.
+    static func testQuietMeterChanges(defaults: UserDefaults) {
+        let id = "com.bjango.istatmenus.status"
+        let pid: pid_t = 713003
+        var failures: [String] = []
+        for paused in [false, true] {
+            let app = AppController(defaults: defaults)
+            app.status = NSStatusItem()
+            app.phase = paused ? .paused : .ready
+            defer {
+                app.organizer?.close()
+                NSRunningApplication.running = []
+                MenuItems.meters = []
+            }
+            func ticks(_ n: Int = 4) { for _ in 0..<n { app.checkPermission() } }
+            func publish(_ launch: NSRunningApplication, _ name: String) {
+                NSRunningApplication.running = [launch]
+                MenuItems.meters = [MenuItemRef(bundleID: id, pid: pid, identifier: name, originalOwner: launch)]
+            }
+            let first = NSRunningApplication(id, pid)
+            let second = NSRunningApplication(id, pid)
+            app.showOrganizer()
+            let window = app.organizer!
+            app.appsChanged()
+            let initial = MenuItems.meterReads
+            ticks(8)
+            publish(first, "cpu")
+            ticks(3)
+            precondition(window.entries.isEmpty && MenuItems.meterReads == initial)
+            ticks(1)
+            if window.entries.map(\.id) != [id] || MenuItems.meterReads != initial + 1 {
+                failures.append("late first iStat launch missed while paused=\(paused)")
+                window.refresh()
+            }
+            let reads = MenuItems.meterReads
+            ticks(8)
+            precondition(MenuItems.meterReads == reads, "Do not keep reading a healthy meter")
+            publish(second, "gpu")
+            ticks()
+            if app.organizerMeters[pid]?.identifier != "gpu" || MenuItems.meterReads != reads + 1 {
+                failures.append("silent iStat relaunch retained the previous process while paused=\(paused)")
+                window.refresh()
+            }
+            precondition(window.entries.count == 1 && !window.entries[0].movable && !window.entries[0].inDrawer)
+            let beforeExit = MenuItems.meterReads
+            second.markTerminated()
+            NSRunningApplication.running = [NSRunningApplication("test.unrelated", pid)]
+            ticks()
+            if !window.entries.isEmpty { failures.append("terminated iStat row stayed visible while paused=\(paused)") }
+            window.close()
+            publish(first, "cpu")
+            ticks(8)
+            precondition(MenuItems.meterReads == beforeExit && app.catalog.isEmpty && app.pins.identifiers.isEmpty)
+        }
+        if !failures.isEmpty {
+            for issue in failures { print("FAIL:", issue) }
+            exit(1)
+        }
+        print("iStat discovery, same-PID relaunch and exit recovered without a second workspace event.")
+    }
+
     static func testLateMeterAllowlist(defaults: UserDefaults) {
         let host = NSRunningApplication("com.apple.MenuBarAgent", 713000)
         let owner = NSRunningApplication("test.reader", 713001)
@@ -2301,6 +2498,23 @@ private extension AppController {
             app.applySelection()
             drain()
             if organize { app.showOrganizer(); drain() }
+            if !organize {
+                // The launch notification can precede the updated workspace
+                // list. No second callback, organizer or button read required.
+                app.appsChanged()
+                drain()
+                let delayed = "com.bjango.istatmenus.delayed"
+                let writes = TBMenuVisibility.requests!.count
+                let reads = MenuItems.meterReads
+                NSRunningApplication.running.append(NSRunningApplication(delayed, 713004))
+                for _ in 0..<3 { app.barChanges.onPoll(); drain() }
+                guard let allowed = TBMenuVisibility.requests!.last, allowed.contains(delayed),
+                      !allowed.contains(item.bundleID), app.managedHidden == [item.bundleID] else {
+                    print("FAIL: a helper listed after its only launch event stayed hidden with organizer closed")
+                    exit(1)
+                }
+                precondition(TBMenuVisibility.requests!.count == writes + 1 && MenuItems.meterReads == reads)
+            }
             // KVO can report the helper before a URL or an ordinary app
             // appears. A different helper may then reuse the very same PID.
             for suffix in ["cpu", "gpu"] {

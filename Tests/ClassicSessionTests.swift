@@ -631,6 +631,7 @@ enum ClassicSessionTests {
         precondition(system.divider == nil && row.isEmpty && bar.foldedCount == 0,
                      "A stable AX handle with a changed identifier is a different button")
 
+        var duplicateRisks = [String]()
         for (x, y) in [(-1440, 0), (1440, 0), (0, 900), (0, -900)] {
             let second = NSScreen(frame: CGRect(x: x, y: y, width: 1440, height: 900))
             NSScreen.screens = [NSScreen(), second]
@@ -642,6 +643,23 @@ enum ClassicSessionTests {
             scan([remote], [remote.frame] + suffix)
             precondition(bar.placement == .unverified && system.divider == nil && row.isEmpty,
                          "A target on a different menu bar is not hidden")
+            request()
+            scan([missing], [remote.frame] + suffix)
+            if system.divider != nil || !row.isEmpty {
+                duplicateRisks.append("frameless target with a new remote slot at (\(x), \(y))")
+            }
+            request()
+            let confirmed = MenuItemRef(pid: 1, frame: .zero, visibleInExtrasBar: false)
+            scan([confirmed], [remote.frame] + suffix)
+            precondition(bar.placement == .verified && row == [0],
+                         "An explicit hidden reading still distinguishes a newly arrived unrelated slot")
+            bar.start(pins: MenuBarPins())
+            let stable = [remote.frame] + suffix
+            scan([a], [left] + stable)
+            for _ in 0..<5 where system.divider?.length == 14 { scan([a], [left, line] + stable) }
+            scan([missing], [slot(-1790, 2880)] + stable)
+            precondition(bar.placement == .verified && row == [0],
+                         "An unchanged second bar or a spacer that crosses it should not prevent folding")
         }
         NSScreen.screens = [NSScreen()]
 
@@ -676,6 +694,38 @@ enum ClassicSessionTests {
         scan([moved, other], [moved.frame] + suffix)
         precondition(bar.placement == .unverified && system.divider == nil && row.isEmpty,
                      "Two owners claiming a new right slot cannot prove a target stayed hidden")
+
+        request()
+        scan([missing], [moved.frame] + suffix)
+        if system.divider != nil || !row.isEmpty { duplicateRisks.append("new unidentified right slot") }
+        request()
+        scan([missing, other], [other.frame] + suffix)
+        precondition(bar.placement == .verified && row == [0],
+                     "An independently identified right slot cannot belong to a frameless target")
+
+        // A previously unplaced button can also reappear while folded.
+        bar.start(pins: MenuBarPins())
+        let unplaced = MenuItemRef(pid: 1, frame: .zero, token: 1)
+        scan([a, unplaced], [left, anchor])
+        for _ in 0..<5 where system.divider?.length == 14 { scan([a, unplaced], [left, line, anchor]) }
+        scan([hidden, unplaced], [anchor])
+        precondition(bar.placement == .verified && row == [1, 0], "A fully accounted strip confirms overflow")
+        scan([hidden, unplaced], [moved.frame, anchor])
+        if row.contains(1) { duplicateRisks.append("frameless overflow beside a new unidentified right slot") }
+
+        request()
+        let layered = [moved.frame, moved.frame.offsetBy(dx: 1, dy: 0)]
+        scan([moved], layered + suffix)
+        if system.divider != nil || !row.isEmpty { duplicateRisks.append("two windows at a moved target") }
+        bar.start(pins: MenuBarPins())
+        scan([a], [left] + suffix)
+        let disputed = [left, left.offsetBy(dx: 1, dy: 0)]
+        for _ in 0..<2 { scan([hidden], disputed + suffix) }
+        if !row.isEmpty { duplicateRisks.append("two windows at a previously occupied slot") }
+        guard duplicateRisks.isEmpty else {
+            print("FAIL: potential duplicate classic icons", duplicateRisks)
+            exit(1)
+        }
 
         bar.start(pins: MenuBarPins())
         scan([missing], [])

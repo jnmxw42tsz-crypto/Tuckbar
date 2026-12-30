@@ -248,7 +248,36 @@ private enum TemporaryVisibilityTests {
         check(Host.active.isEmpty && Host.releases == 1, "No stale callback revives a filter after quit")
         testOmittedOwner()
         testOmittedMeter()
+        testTemporaryMeter()
         print("Temporary visibility passed \(checks) checks.")
+    }
+
+    private static func testTemporaryMeter() {
+        typealias Host = TBMenuVisibility
+        let target = "test.hidden", peer = "test.peer", other = "test.newcomer"
+        let first = "com.bjango.istatmenus.first", second = "com.bjango.istatmenus.second"
+        let filter = Visibility(), pair: Set = [target, peer]
+        NSWorkspace.shared.running = pair
+        filter.apply(pair, keeping: MenuBarPins()) { check($0, "Applied original filter") }
+        Host.last.reply()
+        let original = Host.last.allowed
+        filter.rememberMeters([first, other])
+        filter.revealTemporarily(target) { check($0, "Opened temporary exception") }
+        let expanded = Host.last
+        expanded.reply()
+        filter.rememberMeters([second, other])
+        filter.endTemporaryReveal { check($0, "Restored temporary exception") }
+        let restored = Host.last
+        restored.reply()
+        guard expanded.allowed == original.union([first, target]),
+              restored.allowed == original.union([first, second]) else {
+            print("FAIL: temporary reveal lost a new meter, reveal=\(expanded.allowed.contains(first)), " +
+                  "restore=\(restored.allowed.contains(second))")
+            exit(1)
+        }
+        check(filter.hidden == pair && filter.temporaryBundle == nil && !filter.needsMeterRefresh,
+              "Only meter exemptions survive the return to the saved filter")
+        filter.restore()
     }
 
     private static func testOmittedMeter() {

@@ -266,6 +266,7 @@ enum NativeSessionTests {
         catch { check(!preflight.active && flags() == [true, false, false], "Preflight cannot claim an external edit") }
 
         testCompareOverrides(in: root)
+        testOrganizerOverride(in: root)
         testReveal(in: root)
         testJournalChanges(in: root)
 
@@ -386,6 +387,61 @@ enum NativeSessionTests {
               "No outstanding recovery once every staged switch is enabled")
         try! recovering.apply([one], owners: [:])
         check(recovering.hidden.isEmpty, "A switch restored by the user stays visible")
+    }
+
+    // The organizer may be the only reader to observe a user re-enable
+    // before the user disables the same switch again and Tuckbar restarts.
+    private static func testOrganizerOverride(in root: URL) {
+        let url = root.appendingPathComponent("organizer.json")
+        let one = "org.example.first", two = "org.example.second"
+        func rows(_ first: Bool, _ second: Bool) -> Data {
+            fixture([(one, first, [one]), (two, second, [two])])
+        }
+        var current = rows(true, true)
+        var writes = 0
+        func make() -> NativeSession {
+            NativeSession(journalURL: url, read: { current }) { expected, next in
+                precondition(current == expected)
+                current = next
+                writes += 1
+            }
+        }
+        let owners = [one: one, two: two]
+        var offered: Set<String>, hidden: Set<String>
+        do {
+            let session = make()
+            try! session.apply(Set(owners.keys), owners: owners)
+            current = rows(true, false)
+            offered = try! session.availableForOrganizer(owners: owners)
+            hidden = session.hidden
+            check(writes == 1, "Opening the organizer never writes any system switch")
+            withExtendedLifetime(session) {}
+        }
+        current = rows(false, false)
+        try! make().restore()
+        let list = try! PropertyListSerialization.propertyList(from: current, format: nil) as! [[String: Any]]
+        let flags = list.compactMap { $0["isAllowed"] as? Bool }
+        guard flags == [false, true] else {
+            print("FAIL: restart after organizer observed manual re-enable restored", flags, "expected [false, true]")
+            exit(1)
+        }
+        check(writes == 2 && hidden == [two] && offered == [one, two],
+              "Release observed manual overrides while allowing an explicit move back")
+
+        current = rows(true, true)
+        let first = make()
+        try! first.apply([one], owners: owners)
+        current = rows(true, true)
+        _ = try! first.availableForOrganizer(owners: owners)
+        let second = make()
+        do {
+            try second.apply([two], owners: owners)
+            try second.restore()
+        } catch {
+            print("FAIL: an idle organizer kept the session lock after the last manual re-enable", error)
+            exit(1)
+        }
+        check(!first.active && !second.active, "Release the directory lock with the final undo record")
     }
 
     private static func testReveal(in root: URL) {

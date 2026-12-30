@@ -422,7 +422,7 @@ final class Drawer {
         var frame = anchor.frame
         frame.origin.x = frame.maxX - width
         frame.size.width = width
-        self.anchor = BarAnchor(frame: frame, screen: anchor.screen)
+        self.anchor?.frame = frame
     }
 
     func close() {
@@ -639,7 +639,7 @@ final class Drawer {
 
     private func outsideClick(at point: NSPoint) {
         // The status button's own action will toggle the row.
-        guard let anchor, !anchor.frame.insetBy(dx: -2, dy: -2).contains(point) else { return }
+        guard let anchor, !anchor.clickFrame.insetBy(dx: -2, dy: -2).contains(point) else { return }
         close()
     }
 
@@ -660,7 +660,7 @@ final class Drawer {
         localMonitor = NSEvent.addLocalMonitorForEvents(matching: clicks) { [weak self] event in
             guard let self else { return event }
             if event.window !== self.panel {
-                dismiss(NSEvent.mouseLocation)
+                dismiss(event.window?.convertPoint(toScreen: event.locationInWindow) ?? NSEvent.mouseLocation)
             }
             return event
         }

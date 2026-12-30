@@ -14,6 +14,14 @@ Tuckbar targets macOS 12 Monterey and later. The universal app includes native c
 | macOS 28 or later | `mirror` | Simulated coverage only. Builds 14–21 skip the private interface and native switch recovery. The second row leaves original icons visible. |
 | macOS 27 without that interface | `mirror` | The second row should leave original icons visible. Desktop verification remains open. |
 
+## Tuckbar 1.4.4 build 22
+
+**Refresh and clicks.** [Controller tests](../Tests/OrganizerControllerTests.swift) cover late iStat helpers with the organizer open and closed, interrupted app lookups, permission loss and changes to a temporary menu icon. The drawer waits for a confirmed hide. [Button tests](../Tests/DirectPressTests.swift) check that a different icon cannot take over a click by inheriting a name.
+
+**Badges and layout.** [Image tests](../Tests/ArtworkReaderTests.swift) cover cleared ChatGPT, Codex and WeChat dots when image data conflicts. [Native sessions](../Tests/NativeSessionTests.swift) respect manual switch changes observed in the organizer. [Classic layout tests](../Tests/ClassicSessionTests.swift) cover uncertain button positions on secondary displays.
+
+**Limits.** These checks use simulated apps, switches and displays. Desktop checks for build 22 are still open, including real notifications, menu clicks, native switch recovery and multiple displays. The desktop results below apply to the individual builds listed.
+
 ## Tuckbar 1.4.4 build 21
 
 **Tray and organizer.** The row can open after tray recovery. A second shortcut cancels it even while the button is missing. A newer tray or organizer action cancels a pending clock click. The organizer rechecks missing iStat entries and validates the app under a drag before moving it. [Controller tests](../Tests/OrganizerControllerTests.swift) also check the actual list sent to a simulated host when an iStat helper lacks a bundle URL.

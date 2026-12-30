@@ -45,10 +45,45 @@ enum DrawerBadgeTests {
         drawer.checkTemporaryReveal()
         drawer.checkKeyboard()
         drawer.checkDuplicateTitles()
+        drawer.checkMovingTray()
     }
 }
 
 private extension Drawer {
+    func checkMovingTray() {
+        let screen = NSScreen()
+        let initial = NSRect(x: 100, y: 100, width: 26, height: 26)
+        var live: NSRect?
+        var failures = 0
+        // A mouse-down delivered to the tray also generates its own
+        // mouse-up action. Dismissing early would toggle the row back on.
+        func check(_ frame: NSRect?, at x: CGFloat, keepOpen: Bool, resizing: Bool = false) {
+            panel.contentView = makeContent([], widthLimit: 220, open: { _, _ in preconditionFailure() },
+                                            options: { _ in preconditionFailure() })
+            anchor = BarAnchor(frame: initial, screen: screen)
+            live = initial
+            anchor?.liveTrayFrame = { live }
+            let dismiss = outsideClickHandler()
+            if resizing { statusImageWidthChanged(by: 15) }
+            live = frame
+            dismiss(NSPoint(x: x, y: 101))
+            if (anchor != nil) != keepOpen {
+                print("FAIL: tray moved while the row was open", x, keepOpen, resizing)
+                failures += 1
+            }
+            close()
+        }
+        let moved = NSRect(x: 190, y: 103, width: 26, height: 20)
+        check(moved, at: 194, keepOpen: true)
+        check(moved, at: 107, keepOpen: false)
+        check(moved.insetBy(dx: -11, dy: 0), at: 181, keepOpen: true, resizing: true)
+        check(nil, at: 90, keepOpen: true, resizing: true)
+        check(.null, at: 107, keepOpen: true)
+        check(moved.offsetBy(dx: 0, dy: 900), at: 107, keepOpen: true)
+        if failures != 0 { exit(1) }
+        print("Moving and resized trays kept a single click target without shifting the open row.")
+    }
+
     func checkDuplicateTitles() {
         let ids = ["test.reader", "test.helper", "test.blank", "test.other", "test.literal", "test.options"]
         let names = ["Reader", "reader", "  ", "Other", "Reader · test.reader", "Tuckbar options"]

@@ -55,7 +55,7 @@ struct ClassicLayout {
     let protected: [CGRect]
     private let windows: [CGRect]
     private let otherScreens: [CGRect]
-    private let hasOtherSlots: Bool
+    let otherSlots: [CGRect]
 
     init(screen: CGRect, tray: CGRect, items: [CGRect], protected: [CGRect], windows: [CGRect],
          otherScreens: [CGRect] = []) {
@@ -64,7 +64,7 @@ struct ClassicLayout {
         self.items = items
         self.protected = protected
         self.otherScreens = otherScreens
-        self.hasOtherSlots = windows.contains { Self.inAnyStrip($0, on: otherScreens) }
+        self.otherSlots = windows.filter { Self.inAnyStrip($0, on: otherScreens) }
         // A status item can have identical backing and content rectangles.
         // Preserve every distinct rectangle, including near-coincident ones.
         var distinct = [CGRect]()
@@ -283,7 +283,7 @@ struct ClassicLayout {
     /// strip, including slots between known owners and beyond the tray.
     func canPresentUnplaced(excluding divider: CGRect? = nil) -> Bool {
         let observed = slots
-        guard !hasOtherSlots, let anchor = slot(for: tray, in: observed) else { return false }
+        guard otherSlots.isEmpty, let anchor = slot(for: tray, in: observed) else { return false }
         let separator = divider.flatMap { $0.width < 100 ? slot(for: $0, in: observed) : nil }
         let known = protected.compactMap { slot(for: $0, in: observed) }
         return observed.allSatisfy { window in
@@ -294,6 +294,12 @@ struct ClassicLayout {
 
     func hasVisibleSlot(at frame: CGRect) -> Bool {
         slot(for: frame, in: slots) != nil
+    }
+
+    /// Two overlapping windows cannot prove a unique owner, but even one
+    /// plausible match vetoes reporting that the original has disappeared.
+    func hasMatchingSlot(at frame: CGRect) -> Bool {
+        slots.contains { matches($0, frame) }
     }
 
     func isOnRight(_ frame: CGRect, of edge: CGFloat) -> Bool {
@@ -315,7 +321,8 @@ struct ClassicLayout {
     /// A changing badge grows leftward from the tray's fixed right edge. Only
     /// slots between the divider and tray should translate with that change.
     /// Check each old slot individually so an extra window cannot mask a loss.
-    func preservesRightSlots(_ previous: [CGRect], from oldEdge: CGFloat, after edge: CGFloat) -> Bool {
+    func preservesRightSlots(_ previous: [CGRect], from oldEdge: CGFloat, after edge: CGFloat,
+                             requireKnownAdditions: Bool = false) -> Bool {
         let current = rightSlots(after: edge)
         guard let anchor = slot(for: tray, in: current), oldEdge.isFinite, edge.isFinite else { return false }
         let shift = edge - oldEdge
@@ -331,6 +338,15 @@ struct ClassicLayout {
                   abs(found.minX - expected.minX) <= 4, abs(found.maxX - expected.maxX) <= 4,
                   abs(found.width - expected.width) <= 2 else { return false }
             used.append(found)
+        }
+        // An unplaced button could now own a newly arrived slot. Existing
+        // system slots were already present when the target was on the left.
+        if requireKnownAdditions {
+            let observed = slots
+            for window in current where !used.contains(window) {
+                guard owner(of: window, in: observed) != nil ||
+                    protected.contains(where: { slot(for: $0, in: observed) == window }) else { return false }
+            }
         }
         return true
     }

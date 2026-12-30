@@ -97,6 +97,14 @@ enum NativeSelectionTests {
         let saved = MenuBarPins(saved: [helper])
         NSWorkspace.shared.runningApplications = [parent, first, separate]
         let noSlot = NativeSelection(items: parentOnly, pins: saved)
+        // A running helper can outlive its bundle during an in-place update.
+        // A path inside the verified app may veto, but never grant, a hide.
+        let updating = NSWorkspace.App(processIdentifier: 2, bundleIdentifier: helper,
+                                      bundleURL: root.appendingPathComponent("Main.app/Contents/Helpers/Old.app"))
+        NSWorkspace.shared.runningApplications = [parent, updating, separate]
+        let updatingPin = NativeSelection(items: parentOnly, pins: saved)
+        let updatingButton = NativeSelection(items: items, pins: MenuBarPins())
+        let updatingPending = NativeSelection(items: parentOnly, pins: MenuBarPins(), awaitingButtons: [helper])
         NSWorkspace.shared.runningApplications = [parent, separate]
         let stopped = NativeSelection(items: parentOnly, pins: saved)
         let standalone = try app(helper, 5, "Standalone.app")
@@ -107,15 +115,53 @@ enum NativeSelectionTests {
                                                previous: [], held: [])
             precondition(plan.hidden == [main, other], "An absent or standalone helper blocked an unrelated switch")
         }
-        let scenarios = [incomplete, duplicate, pinned, noSlot]
+        let scenarios = [incomplete, duplicate, pinned, noSlot, updatingPin, updatingButton, updatingPending]
         let hidden = try scenarios.map {
             try NativeSwitches.plan(data: data, desired: $0.desired, owners: $0.owners,
                                     previous: [], held: []).hidden
         }
         guard scenarios.allSatisfy({ $0.owners == [other: other] }), hidden.allSatisfy({ $0 == [other] }) else {
-            print("FAIL: switches hidden for incomplete, duplicate or pinned helper", hidden)
+            print("FAIL: incomplete, duplicate, pinned or updating helper permitted parent hide", hidden)
             exit(1)
         }
-        return 3 + scenarios.count
+        // A helper-only switch is still scoped to the containing app.
+        // A running copy without a button will not appear in the catalog.
+        let copy = try app(main, 6, "Copy.app")
+        let sibling = try app("org.vendor.sibling", 7, "Copy.app/Contents/Helpers/Sibling.app")
+        let helperOnly = items.filter { $0.bundleID != main }
+        let ownerLocation = ["bundle": ["_0": main]]
+        let childLocation = ["bundle": ["_0": helper]]
+        let otherLocation = ["bundle": ["_0": other]]
+        let cases: [(String, [NSWorkspace.App], Bool)] = [
+            ("no running parent", [], true),
+            ("matching parent", [parent], true),
+            ("two running parents", [parent, copy], false),
+            ("different installation", [copy], false),
+            ("helpers from different installations", [sibling], false)
+        ]
+        var failures = [String]()
+        for (name, additional, safe) in cases {
+            NSWorkspace.shared.runningApplications = [first, separate] + additional
+            var visible = helperOnly, locations = [childLocation]
+            if additional.contains(where: { $0.processIdentifier == sibling.processIdentifier }) {
+                visible.append(MenuItemRef(pid: sibling.processIdentifier, bundleID: sibling.bundleIdentifier!))
+                locations.append(["bundle": ["_0": sibling.bundleIdentifier!]])
+            }
+            let input: [[String: Any]] = [
+                ownerLocation, ["location": ownerLocation, "menuItemLocations": locations, "isAllowed": true],
+                otherLocation, ["location": otherLocation, "menuItemLocations": [otherLocation], "isAllowed": true]
+            ]
+            let data = try PropertyListSerialization.data(fromPropertyList: input, format: .binary, options: 0)
+            let selected = NativeSelection(items: visible, pins: MenuBarPins())
+            let plan = try NativeSwitches.plan(data: data, desired: selected.desired, owners: selected.owners,
+                                               previous: [], held: [])
+            let expected: Set<String> = safe ? [other, helper] : [other]
+            if selected.desired != expected || plan.hidden != expected { failures.append(name) }
+        }
+        guard failures.isEmpty else {
+            print("FAIL: helper switch did not isolate parent installations", failures)
+            exit(1)
+        }
+        return 3 + scenarios.count + cases.count
     }
 }

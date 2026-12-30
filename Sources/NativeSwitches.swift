@@ -48,6 +48,10 @@ enum NativeSwitches {
     /// enclosing app is present but cannot be verified, do not fall back to
     /// treating its helper as a standalone app.
     static func outerOwner(for id: String, bundleURL: URL) -> String? {
+        installation(for: id, bundleURL: bundleURL)?.owner
+    }
+
+    static func installation(for id: String, bundleURL: URL) -> (owner: String, path: String)? {
         guard eligible(id), bundleURL.isFileURL, bundleURL.host == nil || bundleURL.host == "",
               bundleURL.query == nil, bundleURL.fragment == nil,
               bundleURL.pathExtension == "app", bundleURL.path.hasPrefix("/"),
@@ -57,7 +61,7 @@ enum NativeSwitches {
               components.dropFirst().first?.lowercased() != "system",
               applicationID(at: bundleURL) == id else { return nil }
         let parents = components.indices.dropLast().filter { components[$0].lowercased().hasSuffix(".app") }
-        guard let parent = parents.first else { return id }
+        guard let parent = parents.first else { return (id, bundleURL.path) }
         guard parents.count == 1 else { return nil }
         let folders = components[(parent + 1)...].dropLast()
         guard folders.first == "Contents", let group = folders.dropFirst().first,
@@ -67,7 +71,7 @@ enum NativeSwitches {
                        isDirectory: true)
         guard let owner = applicationID(at: root), eligible(owner),
               owner.lowercased() != id.lowercased() else { return nil }
-        return owner
+        return (owner, root.path)
     }
 
     /// Read fresh metadata without loading code or using Bundle's cached

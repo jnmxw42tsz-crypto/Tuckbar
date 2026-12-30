@@ -21,7 +21,7 @@ enum ArtworkReader {
                   let values = raw as? [AnyObject], values.count == keys.count else { return nil }
             return values
         }
-        func attribute(_ el: AXUIElement, _ name: String, limit: Int) -> AnyObject? {
+        func attribute(_ el: AXUIElement, _ name: String, limit: Int, onConflict: () -> Void) -> AnyObject? {
             var count = 0, values: CFArray?
             guard valid(el) else { return nil }
             let status = AXUIElementGetAttributeValueCount(el, name as CFString, &count)
@@ -36,10 +36,14 @@ enum ArtworkReader {
                 guard result == .success, let scalar else { return nil }
                 return scalar
             }
-            guard status == .success, count >= 0, count <= limit else { return nil }
+            guard status == .success else { return nil }
+            // A reported oversized list is already a conflict. Do not
+            // copy it, but still honor a clear on the verified button.
+            guard (0...limit).contains(count) else { onConflict(); return nil }
             if count == 0 { return [] as NSArray }
-            guard current(), AXUIElementCopyAttributeValues(el, name as CFString, 0, count, &values) == .success,
-                  let values, CFArrayGetCount(values) == count else { return nil }
+            guard current(), AXUIElementCopyAttributeValues(el, name as CFString, 0, count, &values) == .success
+            else { return nil }
+            guard let values, CFArrayGetCount(values) == count else { onConflict(); return nil }
             return values
         }
         guard current(), let button = MenuItems.artworkButton(item) else { return nil }
@@ -59,20 +63,22 @@ enum ArtworkReader {
             disputedPixels(.dot(nil))
         }
         func image(_ element: AXUIElement) -> ArtworkPayload? {
-            ArtworkPayload.checked(attribute(element, "AXImageData", limit: 1), onConflict: rejectImage)
+            let raw = attribute(element, "AXImageData", limit: 1, onConflict: rejectImage)
+            return ArtworkPayload.checked(raw, onConflict: rejectImage)
         }
 
         guard let direct = image(button),
-              let children = attribute(button, kAXChildrenAttribute, limit: 8) as? [AnyObject] else { return nil }
+              let children = attribute(button, kAXChildrenAttribute, limit: 8,
+                                       onConflict: rejectImage) as? [AnyObject] else { return nil }
         var images: [AXUIElement] = []
         for raw in children {
-            guard CFGetTypeID(raw) == AXUIElementGetTypeID() else { return nil }
+            guard CFGetTypeID(raw) == AXUIElementGetTypeID() else { rejectImage(); return nil }
             let child = raw as! AXUIElement
-            guard let info = fields(child, [kAXRoleAttribute, kAXHiddenAttribute]),
-                  let role = info[0] as? String else { return nil }
+            guard let info = fields(child, [kAXRoleAttribute, kAXHiddenAttribute]) else { return nil }
+            guard let role = info[0] as? String else { rejectImage(); return nil }
             if role == kAXImageRole {
                 guard !CFEqual(child, button), ClassicMenu.optionalField(info[1], as: Bool.self),
-                      info[1] as? Bool != true else { return nil }
+                      info[1] as? Bool != true else { rejectImage(); return nil }
                 images.append(child)
             }
         }

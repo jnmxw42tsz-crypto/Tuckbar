@@ -66,8 +66,17 @@ enum BarLayout {
 
 @MainActor
 struct BarAnchor {
-    let frame: CGRect
+    var frame: CGRect
     let screen: NSScreen
+    var liveTrayFrame: (() -> CGRect?)?
+
+    // The panel stays where it opened. The button used to close it can
+    // slide sideways as a neighboring meter or the unread count changes.
+    var clickFrame: CGRect {
+        guard let live = liveTrayFrame?(), !live.isEmpty, !live.isInfinite,
+              live.midY >= frame.minY, live.midY < frame.maxY else { return frame }
+        return CGRect(x: live.minX, y: frame.minY, width: live.width, height: frame.height)
+    }
 
     static func current(button: NSStatusBarButton?, hostFrames: [CGRect]) -> BarAnchor? {
         let screens = NSScreen.screens
@@ -84,6 +93,14 @@ struct BarAnchor {
         let height = screen.frame.maxY - screen.visibleFrame.maxY
         let actualHeight = (20...56).contains(height) ? height : max(30, screen.safeAreaInsets.top)
         let frame = BarLayout.barAnchor(pointer: pointer, frames: candidates, screen: screen.frame, barHeight: actualHeight)
-        return BarAnchor(frame: frame, screen: screen)
+        let display = screen.frame
+        return BarAnchor(frame: frame, screen: screen, liveTrayFrame: { [weak button] in
+            guard let button, let window = button.window else { return nil }
+            let current = window.convertToScreen(button.convert(button.bounds, to: nil))
+            // A menu bar replica can be on a different display. Do not let
+            // the live primary button displace the replica's hit area.
+            guard display.contains(CGPoint(x: current.midX, y: current.midY)) else { return nil }
+            return current
+        })
     }
 }
