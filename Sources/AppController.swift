@@ -106,6 +106,10 @@ final class AppController: NSObject, NSApplicationDelegate {
     // the app catalog used for hiding, badges, or drawer actions.
     private var organizerMeters: [pid_t: MenuItemRef] = [:]
     private var meterOwners: [pid_t: NSRunningApplication] = [:]
+    // A lookup gap outlasting the confirmation timer must not leave a
+    // stale row or require a new workspace event to recover. Keep only
+    // the launch identity, never a button, until confirmed or terminated.
+    private var missingMeterOwners: [pid_t: NSRunningApplication] = [:]
     private var meterRead = 0
     private var readingMeters = false
     private var pendingMeterLaunches: Set<pid_t> = []
@@ -279,6 +283,8 @@ final class AppController: NSObject, NSApplicationDelegate {
         transition(to: .permission)
         organizer?.close()
         meterOwners.removeAll()
+        missingMeterOwners.removeAll()
+        missingMeterTicks = 0
         pendingMeterLaunches.removeAll()
         organizerMeters.removeAll()
         meterRetry?.cancel()
@@ -1113,8 +1119,9 @@ final class AppController: NSObject, NSApplicationDelegate {
         }
         // Enumeration and lookup can briefly disagree. Keep an omitted
         // helper only if direct lookup still confirms the exact same launch.
-        var unresolvedOwner = false
-        for (pid, original) in meterOwners where owners[pid] == nil {
+        var missing = [pid_t: NSRunningApplication]()
+        let previous = meterOwners.merging(missingMeterOwners) { current, _ in current }
+        for (pid, original) in previous where owners[pid] == nil {
             guard let id = original.bundleIdentifier, !original.isTerminated else { continue }
             // A workspace callback can arrive before both the workspace
             // list and PID lookup settle. A bundle lookup may still confirm
@@ -1127,9 +1134,10 @@ final class AppController: NSObject, NSApplicationDelegate {
                     owners[pid] = current
                 }
             } else {
-                unresolvedOwner = true
+                missing[pid] = original
             }
         }
+        missingMeterOwners = missing
         // Compare launches, not just PIDs. Ignore unrelated workspace churn.
         let launched = Set(owners.compactMap { meterOwners[$0.key]?.isEqual($0.value) == true ? nil : $0.key })
         if onlyIfChanged, owners.count == meterOwners.count, launched.isEmpty { return }
@@ -1140,7 +1148,7 @@ final class AppController: NSObject, NSApplicationDelegate {
         // Both manual refreshes and workspace notifications can briefly
         // miss a live helper, even before its first button was published.
         // A confirmed termination or PID replacement needs no grace period.
-        if unresolvedOwner, !recheckingOwner {
+        if !recheckingOwner, missing.keys.contains(where: { meterOwners[$0] != nil }) {
             scheduleMeterRetry(after: 0.35) { controller in
                 controller.refreshOrganizerMeters(recheckingOwner: true)
                 controller.updateOrganizer()
@@ -1185,11 +1193,22 @@ final class AppController: NSObject, NSApplicationDelegate {
     // while the organizer is open and the locked row is actually missing.
     private func checkForLateMeter() {
         guard phase == .ready || phase == .paused, !drawer.isVisible,
-              organizer?.isVisible == true, !nativeRecoveryBlocked, !meterOwners.isEmpty,
+              organizer?.isVisible == true, !nativeRecoveryBlocked,
+              !meterOwners.isEmpty || !missingMeterOwners.isEmpty,
               organizerMeters.isEmpty, meterRetry == nil, !readingMeters else { return }
         missingMeterTicks += 1
         guard missingMeterTicks >= 4 else { return }
         missingMeterTicks = 0
+        if !missingMeterOwners.isEmpty {
+            let request = meterRead
+            refreshOrganizerMeters(onlyIfChanged: true)
+            // A recovered launch starts its own read. Never ask the same
+            // owner twice or send an AX request to an unresolved process.
+            if meterRead != request {
+                if phase == .ready, visibility.needsMeterRefresh { queueRefresh() }
+                return
+            }
+        }
         let owners = meterOwners.filter { !$0.value.isTerminated }.compactMapValues(\.bundleIdentifier)
         guard !owners.isEmpty else { return }
         readOrganizerMeters(owners, request: meterRead, pass: .poll)

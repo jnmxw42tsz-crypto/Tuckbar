@@ -2526,6 +2526,36 @@ private extension AppController {
         retryMeter()
         precondition(meterCount() == 1)
 
+        // A longer lookup gap can outlast the fast retry. Keep no row
+        // while unresolved. Recover from fresh evidence without a manual
+        // scan, even if macOS never posts a second workspace event.
+        NSRunningApplication.running = [newHost, owner]
+        controller.appsChanged()
+        retryMeter()
+        precondition(meterCount() == 0 && controller.missingMeterOwners[meter.pid]?.isEqual(status) == true)
+        let beforeGap = MenuItems.meterReads
+        for _ in 0..<8 { controller.checkPermission() }
+        precondition(MenuItems.meterReads == beforeGap && meterCount() == 0)
+        NSRunningApplication.running = [newHost, owner, status]
+        for _ in 0..<12 { controller.checkPermission() }
+        precondition(meterCount() == 1 && controller.missingMeterOwners.isEmpty)
+        precondition(MenuItems.meterReads == beforeGap + 1, "A returned helper needs a single fresh read")
+
+        // Never probe a different process that received the old PID,
+        // even if a previous meter reply is still available.
+        NSRunningApplication.running = [newHost, owner]
+        controller.appsChanged()
+        retryMeter()
+        let beforeReuse = MenuItems.meterReads
+        let stranger = NSRunningApplication("test.unrelated.helper", meter.pid)
+        NSRunningApplication.running = [newHost, owner, stranger]
+        for _ in 0..<8 { controller.checkPermission() }
+        precondition(controller.missingMeterOwners.isEmpty && meterCount() == 0)
+        precondition(MenuItems.meterReads == beforeReuse, "A recycled PID cannot authorize a meter read")
+        NSRunningApplication.running = [newHost, owner, status]
+        controller.appsChanged()
+        precondition(meterCount() == 1)
+
         NSRunningApplication.running = [newHost, owner]
         MenuItems.meters = []
         window.refresh()
