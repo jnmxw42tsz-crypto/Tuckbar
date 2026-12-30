@@ -1,19 +1,19 @@
 # Releasing Tuckbar
 
-The **1.4.4 pre-release (build 21)** includes Apple silicon and universal app ZIPs, a source ZIP from the tag and a SHA-256 file for each archive. Both apps use ad hoc signatures. State in the release notes that macOS may block the first launch because the apps lack Developer ID signing and Apple notarization.
+The **1.4.4 pre-release (build 22)** includes Apple silicon and universal app ZIPs, a source ZIP from the tag and a SHA-256 file for each archive. Both apps use ad hoc signatures. State in the release notes that macOS may block the first launch because the apps lack Developer ID signing and Apple notarization.
 
 ## Check the tag and source
 
 1. Review the files intended for publication, including the [MIT license](../LICENSE), artwork and test fixtures. Keep private test records and signing material out of the commit.
-2. Check the version and build in [Info.plist](../Resources/Info.plist). Keep the bundle identifier stable and increment the build number for a revised binary. Record [build 21 checks](COMPATIBILITY.md#tuckbar-144-build-21) separately from earlier builds.
-3. Tag the reviewed commit `v1.4.4-build21`. For a new build of an existing version, append `-buildN` to the version tag, with `N` equal to `CFBundleVersion`. Use a clean checkout of that tag on a Mac with Git and recent Xcode Command Line Tools. Keep published tags fixed.
+2. Check the version and build in [Info.plist](../Resources/Info.plist). Keep the bundle identifier stable and increment the build number for a revised binary. Record [build 22 checks](COMPATIBILITY.md#tuckbar-144-build-22) separately from earlier builds.
+3. Tag the reviewed commit `v1.4.4-build22`. For a new build of an existing version, append `-buildN` to the version tag, with `N` equal to `CFBundleVersion`. Use a clean checkout of that tag on a Mac with Git and recent Xcode Command Line Tools. Keep published tags fixed.
 
 Run the following from the checkout root.
 
 ```sh
 (
   set -eu
-  tag=v1.4.4-build21
+  tag=v1.4.4-build22
   bash Tools/release.sh source "$tag"
   cd "build/releases/Tuckbar-$tag-source"
   shasum -a 256 -c "Tuckbar-$tag-source.zip.sha256"
@@ -30,14 +30,14 @@ Use the verified source ZIP from the preceding step. Start in the checkout root.
 ```bash
 (
   set -euo pipefail
-  name=Tuckbar-v1.4.4-build21
+  name=Tuckbar-v1.4.4-build22
   cd build/releases
   mkdir "$name-adhoc"
   ditto -x -k "$name-source/$name-source.zip" "$name-adhoc"
   cd "$name-adhoc/$name"
   for arch in arm64 universal
   do
-    zip="Tuckbar-1.4.4-build21-macOS-$arch.zip"
+    zip="Tuckbar-1.4.4-build22-macOS-$arch.zip"
     if [ "$arch" = arm64 ]; then
       bash build.sh --arm64-only
       app=build/arm64/Tuckbar.app
@@ -66,7 +66,7 @@ The [bundle check](../Tools/verify-universal.sh) verifies signatures and deploym
 
 - Run the [compatibility check](COMPATIBILITY.md#check-another-build) against the app extracted from the final ZIP. Repeat the affected desktop checks on that build. Record native results and any skipped checks. Rosetta is an optional developer check only on macOS 27 or earlier. Do not require a translated run for Apple silicon releases.
 - Quit the previous version before replacing it in Applications. Confirm the new copy opens, preferences survive and the original icons return on quit. If macOS prompts again, [renew Accessibility access](GUIDE.md#troubleshooting) for the installed copy and record the result.
-- Create a GitHub pre-release for the reviewed tag. Attach `Tuckbar-1.4.4-build21-macOS-arm64.zip`, `Tuckbar-1.4.4-build21-macOS-universal.zip` and `Tuckbar-v1.4.4-build21-source.zip` plus each matching `.sha256` file. Each checksum must use just the adjacent ZIP filename. Describe the supported modes and any untested cases. Check both README files against the asset names and tag.
+- Create a GitHub pre-release for the reviewed tag. Attach `Tuckbar-1.4.4-build22-macOS-arm64.zip`, `Tuckbar-1.4.4-build22-macOS-universal.zip` and `Tuckbar-v1.4.4-build22-source.zip` plus each matching `.sha256` file. Each checksum must use just the adjacent ZIP filename. Describe the supported modes and any untested cases. Check both README files against the asset names and tag.
 - After publication, download all six files into a fresh folder and verify the three checksums there. Compare the downloaded ZIPs with the reviewed copies and the source tree with the tag. A successful checksum check leaves first launch from a browser download to be tested.
 
 ## Compare two builds on one Mac

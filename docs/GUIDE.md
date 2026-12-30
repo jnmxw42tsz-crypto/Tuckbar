@@ -1,6 +1,6 @@
 # Tuckbar user guide
 
-[Home](../README.md) · [简体中文](GUIDE.zh-CN.md) · [1.4.4 pre-release · Build 21](https://github.com/jnmxw42tsz-crypto/Tuckbar/releases/tag/v1.4.4-build21)
+[Home](../README.md) · [简体中文](GUIDE.zh-CN.md) · [1.4.4 pre-release · Build 22](https://github.com/jnmxw42tsz-crypto/Tuckbar/releases/tag/v1.4.4-build22)
 
 ## Install or update
 
@@ -8,8 +8,8 @@ Requires macOS 12 Monterey or later. Download **one** ZIP. The release includes 
 
 | Mac | Download |
 | --- | --- |
-| Apple silicon | [Tuckbar-1.4.4-build21-macOS-arm64.zip](https://github.com/jnmxw42tsz-crypto/Tuckbar/releases/download/v1.4.4-build21/Tuckbar-1.4.4-build21-macOS-arm64.zip) |
-| Intel, Apple silicon or unsure | [Tuckbar-1.4.4-build21-macOS-universal.zip](https://github.com/jnmxw42tsz-crypto/Tuckbar/releases/download/v1.4.4-build21/Tuckbar-1.4.4-build21-macOS-universal.zip) |
+| Apple silicon | [Tuckbar-1.4.4-build22-macOS-arm64.zip](https://github.com/jnmxw42tsz-crypto/Tuckbar/releases/download/v1.4.4-build22/Tuckbar-1.4.4-build22-macOS-arm64.zip) |
+| Intel, Apple silicon or unsure | [Tuckbar-1.4.4-build22-macOS-universal.zip](https://github.com/jnmxw42tsz-crypto/Tuckbar/releases/download/v1.4.4-build22/Tuckbar-1.4.4-build22-macOS-universal.zip) |
 
 > [!IMPORTANT]
 > This build has an ad hoc signature. It lacks Developer ID signing and Apple notarization. macOS may block it. See [Apple’s guide to downloaded apps](https://support.apple.com/en-us/102445).
@@ -28,7 +28,7 @@ Requires macOS 12 Monterey or later. Download **one** ZIP. The release includes 
 
 Right-click the three-dot tray and select **Organize Icons…**. Moving an app moves all its buttons. Tuckbar remembers your choices. Locks explain why some items, including live meters like iStat Menus, stay in the menu bar.
 
-iStat Menus has one locked entry for all its meters. The readings stay in the menu bar. If iStat is running but the entry is missing, close the second row and leave **Organize Icons** open. Tuckbar checks again about every six seconds until it finds a meter. Press **⌘R** to check immediately.
+iStat Menus has one locked entry for all its live readings. They stay in the menu bar. If the entry is missing, close the second row. In **Organize Icons**, Tuckbar checks again about every six seconds until it finds a meter. Press **⌘R** to check immediately.
 
 On macOS 27, **Waiting for icons** means an app has more buttons than Tuckbar can currently read. The app stays visible while Tuckbar retries. Press **⌘R** to check again after the app finishes opening.
 
@@ -37,7 +37,7 @@ On macOS 27, **Waiting for icons** means an app has more buttons than Tuckbar ca
 | Move to the second row | Drag right, click **+** or press **→**. |
 | Keep in the menu bar | Drag left, click **−** or press **←**. |
 | Switch sides | Double-click a movable app. |
-| Find an app | Press **⌘F** and type a name or bundle ID. In build 21, **Return** or **↓** selects an exact match first, including locked entries. |
+| Find an app | Press **⌘F** and type a name or bundle ID. **Return** or **↓** selects an exact match first, including locked entries. |
 | Refresh or close | **⌘R** refreshes. **Esc** clears the search, then closes. **⌘W** closes directly. |
 
 For a quick exception, right-click the tray and check an app under **Keep in Menu Bar**. Its unread count leaves the tray total. **Show All Items** pauses hiding for this session, even if you change hiding modes or renew access. Choose **Resume Hiding** to apply your changes.

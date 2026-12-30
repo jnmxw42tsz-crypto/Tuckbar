@@ -1,6 +1,6 @@
 # Tuckbar 使用指南
 
-[返回首页](../README.zh-CN.md) · [English](GUIDE.md) · [1.4.4 预发布版 · 构建 21](https://github.com/jnmxw42tsz-crypto/Tuckbar/releases/tag/v1.4.4-build21)
+[返回首页](../README.zh-CN.md) · [English](GUIDE.md) · [1.4.4 预发布版 · 构建 22](https://github.com/jnmxw42tsz-crypto/Tuckbar/releases/tag/v1.4.4-build22)
 
 ## 安装或更新
 
@@ -8,8 +8,8 @@
 
 | Mac 机型 | 下载 |
 | --- | --- |
-| Apple 芯片 | [Tuckbar-1.4.4-build21-macOS-arm64.zip](https://github.com/jnmxw42tsz-crypto/Tuckbar/releases/download/v1.4.4-build21/Tuckbar-1.4.4-build21-macOS-arm64.zip) |
-| Intel、Apple 芯片或不确定机型 | [Tuckbar-1.4.4-build21-macOS-universal.zip](https://github.com/jnmxw42tsz-crypto/Tuckbar/releases/download/v1.4.4-build21/Tuckbar-1.4.4-build21-macOS-universal.zip) |
+| Apple 芯片 | [Tuckbar-1.4.4-build22-macOS-arm64.zip](https://github.com/jnmxw42tsz-crypto/Tuckbar/releases/download/v1.4.4-build22/Tuckbar-1.4.4-build22-macOS-arm64.zip) |
+| Intel、Apple 芯片或不确定机型 | [Tuckbar-1.4.4-build22-macOS-universal.zip](https://github.com/jnmxw42tsz-crypto/Tuckbar/releases/download/v1.4.4-build22/Tuckbar-1.4.4-build22-macOS-universal.zip) |
 
 > [!IMPORTANT]
 > 此版本使用临时签名，尚未使用 Developer ID 签名，也未经 Apple 公证。macOS 可能会阻止打开。请参阅 [Apple 的安全说明](https://support.apple.com/zh-cn/102445)。
@@ -28,7 +28,7 @@
 
 右击带三个小点的托盘，选「**整理图标…**」。同一应用的所有按钮会一起移动，Tuckbar 会记住你的选择。带锁的项目会说明留在顶栏的原因，例如 iStat Menus 的实时读数。
 
-iStat Menus 的多个读数共用一个锁定项，读数仍留在顶栏。如果 iStat 正在运行但锁定项没有出现，请收起第二排并保持「整理图标」窗口打开。Tuckbar 约每 6 秒检查一次，发现读数后停止。按 **⌘R** 可立即刷新。
+iStat Menus 的实时读数留在顶栏，在「整理图标」中只占一个锁定项。如果暂时找不到这个条目，请收起第二排。「整理图标」窗口约每 6 秒检查一次，找到读数后停止。按 **⌘R** 可立即刷新。
 
 在 macOS 27 上，出现「图标尚未就绪」时，Tuckbar 会先把该应用留在顶栏，等按钮读全后再收起。应用启动完毕后也可以按 **⌘R** 重新检查。
 
@@ -37,7 +37,7 @@ iStat Menus 的多个读数共用一个锁定项，读数仍留在顶栏。如�
 | 放入第二排 | 向右拖，点 **＋** 或按 **→** |
 | 留在顶栏 | 向左拖，点 **−** 或按 **←** |
 | 切换位置 | 双击可移动的应用 |
-| 查找应用 | 按 **⌘F**，输入名称或应用标识符。从构建 21 起，按回车或 **↓** 会优先选中完全匹配的结果，包括锁定项 |
+| 查找应用 | 按 **⌘F**，输入名称或应用标识符。按回车或 **↓** 会优先选中完全匹配的结果，包括锁定项 |
 | 刷新或关闭 | **⌘R** 刷新。**Esc** 先清空搜索，再按一次关闭。**⌘W** 直接关闭 |
 
 也可右击托盘，在「保留在菜单栏」中勾选应用。该应用的未读数会从托盘总数中扣除。选「显示所有项目」可暂停隐藏。Tuckbar 在本次运行期间会记住暂停状态，即使切换隐藏模式或重新授权，也要选「恢复隐藏」才会按新设置收起图标。
