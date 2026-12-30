@@ -10,8 +10,8 @@ Tuckbar targets macOS 12 Monterey and later. The universal app includes native c
 | --- | --- | --- |
 | macOS 12 through 15 | `classic` | Divider behavior has automated coverage. Desktop checks remain open. |
 | macOS Tahoe 26 | `classic` | Placement and duplicate icons still need desktop checks on 26.3.1 and 26.7. |
-| macOS 27 with the [menu bar interface](../Sources/MenuVisibility.m) | `hosted` | Builds 14–19 selected this mode on Apple silicon running macOS 27.2.1. |
-| macOS 28 or later | `mirror` | Simulated coverage only. Builds 14–19 skip the private interface and native switch recovery. The second row leaves original icons visible. |
+| macOS 27 with the [menu bar interface](../Sources/MenuVisibility.m) | `hosted` | Builds 14–20 selected this mode on Apple silicon running macOS 27.2.1. |
+| macOS 28 or later | `mirror` | Simulated coverage only. Builds 14–20 skip the private interface and native switch recovery. The second row leaves original icons visible. |
 | macOS 27 without that interface | `mirror` | The second row should leave original icons visible. Desktop verification remains open. |
 
 ## Tuckbar 1.4.4 build 20
@@ -19,6 +19,10 @@ Tuckbar targets macOS 12 Monterey and later. The universal app includes native c
 **iStat Menus.** The organizer keeps one locked entry while iStat rebuilds its menu buttons. A missing Accessibility value is inconclusive. After two complete empty readings, Tuckbar checks once more before retiring the entry. It drops a confirmed exit or replacement immediately. This recovery applies only to the locked meter entry. It does not change the targets for menu clicks.
 
 **Coverage.** [Reader tests](../Tests/ClassicMenuTests.swift) distinguish missing data from an explicit empty list. [Organizer tests](../Tests/OrganizerControllerTests.swift) cover a missing workspace entry, failed process lookup, rapid refresh, delayed recovery and exit during a retry.
+
+**Desktop check on macOS 27.2.1, Apple silicon.** After upgrading from build 19, we renewed Accessibility access and verified that it survived a relaunch. We checked the organizer and menu bar after 60 refreshes, 40 before quitting and 20 after reopening Tuckbar. We used ⌘R 40 times and the refresh button 20 times. All 60 checks showed one locked iStat entry and the CPU, temperature and battery meters in the menu bar. Ten checks also preserved the search and selected result. The tray opened the second row before and after relaunch. Neither iStat nor the custom Control Center group appeared in the row.
+
+**Packages and limits.** Both app ZIPs passed signature, deployment target and native startup checks. The universal app also passed the Intel startup check under Rosetta. We have yet to test this build on Intel hardware, Tahoe, macOS 28 or multiple displays. Third-party menu actions, live notification changes and per-app system switches were outside this desktop check.
 
 ## Tuckbar 1.4.4 build 19
 

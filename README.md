@@ -4,10 +4,10 @@
 <p align="center"><strong>English</strong> · <a href="README.zh-CN.md">简体中文</a></p>
 
 <p align="center">
-  <strong><a href="https://github.com/jnmxw42tsz-crypto/Tuckbar/releases/download/v1.4.4-build18/Tuckbar-1.4.4-build18-macOS-arm64.zip">Download for Apple silicon</a></strong> ·
-  <strong><a href="https://github.com/jnmxw42tsz-crypto/Tuckbar/releases/download/v1.4.4-build18/Tuckbar-1.4.4-build18-macOS-universal.zip">Universal (Intel + Apple silicon)</a></strong>
+  <strong><a href="https://github.com/jnmxw42tsz-crypto/Tuckbar/releases/download/v1.4.4-build20/Tuckbar-1.4.4-build20-macOS-arm64.zip">Download for Apple silicon</a></strong> ·
+  <strong><a href="https://github.com/jnmxw42tsz-crypto/Tuckbar/releases/download/v1.4.4-build20/Tuckbar-1.4.4-build20-macOS-universal.zip">Universal (Intel + Apple silicon)</a></strong>
 </p>
-<p align="center"><a href="https://github.com/jnmxw42tsz-crypto/Tuckbar/releases/tag/v1.4.4-build18">1.4.4 pre-release · Build 18 · Checksums</a> · <a href="https://github.com/jnmxw42tsz-crypto/Tuckbar/releases/download/v1.4.4-build18/Tuckbar-v1.4.4-build18-source.zip">Source ZIP</a></p>
+<p align="center"><a href="https://github.com/jnmxw42tsz-crypto/Tuckbar/releases/tag/v1.4.4-build20">1.4.4 pre-release · Build 20 · Checksums</a> · <a href="https://github.com/jnmxw42tsz-crypto/Tuckbar/releases/download/v1.4.4-build20/Tuckbar-v1.4.4-build20-source.zip">Source ZIP</a></p>
 
 ![Illustration of the three-dot tray above a second row of sample icons](docs/preview.svg)
 

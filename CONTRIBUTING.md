@@ -13,7 +13,7 @@ Describe the shortest steps that reproduce the problem. For a menu item, divider
 
 ## Test and build
 
-The [1.4.4 pre-release (build 18)](docs/COMPATIBILITY.md#tuckbar-144-build-18) targets macOS 12.0 and later. The universal app supports Apple silicon and Intel. With Git and recent Xcode Command Line Tools installed, run these commands from the project root.
+The [1.4.4 pre-release (build 20)](docs/COMPATIBILITY.md#tuckbar-144-build-20) targets macOS 12.0 and later. The universal app supports Apple silicon and Intel. With Git and recent Xcode Command Line Tools installed, run these commands from the project root.
 
 ```sh
 bash test.sh
