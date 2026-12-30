@@ -10,8 +10,8 @@ Tuckbar targets macOS 12 Monterey and later. The universal app includes native c
 | --- | --- | --- |
 | macOS 12 through 15 | `classic` | Divider behavior has automated coverage. Desktop checks remain open. |
 | macOS Tahoe 26 | `classic` | Placement and duplicate icons still need desktop checks on 26.3.1 and 26.7. |
-| macOS 27 with the [menu bar interface](../Sources/MenuVisibility.m) | `hosted` | Builds 14–20 selected this mode on Apple silicon running macOS 27.2.1. |
-| macOS 28 or later | `mirror` | Simulated coverage only. Builds 14–20 skip the private interface and native switch recovery. The second row leaves original icons visible. |
+| macOS 27 with the [menu bar interface](../Sources/MenuVisibility.m) | `hosted` | Builds 14–21 selected this mode on Apple silicon running macOS 27.2.1. |
+| macOS 28 or later | `mirror` | Simulated coverage only. Builds 14–21 skip the private interface and native switch recovery. The second row leaves original icons visible. |
 | macOS 27 without that interface | `mirror` | The second row should leave original icons visible. Desktop verification remains open. |
 
 ## Tuckbar 1.4.4 build 21
@@ -24,7 +24,11 @@ Tuckbar targets macOS 12 Monterey and later. The universal app includes native c
 
 **Optional native hiding.** A running pinned helper protects its parent’s switch even before it publishes a button. The [session tests](../Tests/NativeSessionTests.swift) cover manual changes, two sessions and interrupted writes. These tests use separate simulated stores. A concurrent edit after the final comparison is still possible.
 
-**Limits.** Build 21 uses offscreen tests and synthetic app data. The build 20 desktop results below apply to build 20 only. Real notification transitions, live menu actions, multiple displays, system switch recovery and installation on other Macs still need desktop verification.
+**Desktop check on macOS 27.2.1, Apple silicon.** After upgrading from build 20, we renewed Accessibility access. It survived a relaunch. Across 80 individual refreshes (45 with ⌘R and 35 with the refresh button), the organizer showed one locked iStat Menus entry and no duplicate in the second row. The CPU, temperature and battery readings stayed in the menu bar at every check. These checks included 20 with a search result selected and 30 after relaunch.
+
+We also pressed ⌘R in four bursts of five. The meters were present after each burst and again about two minutes later. We checked the end of each burst, so a brief flicker between checks could go unnoticed. The tray opened the row before and after relaunch.
+
+**Packages and limits.** Both ZIPs passed signature, deployment target and native startup checks. The universal app also passed an Intel startup check under Rosetta. Tests for missing process data and badge changes use simulated inputs. Intel hardware, Tahoe, macOS 28, multiple displays, real notification changes, third-party menu actions and native switch recovery still need desktop checks for this build.
 
 ## Tuckbar 1.4.4 build 20
 
