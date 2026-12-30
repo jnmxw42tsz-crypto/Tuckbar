@@ -6,6 +6,8 @@ private struct Button: DirectPressTarget, Equatable {
     let bundleID: String
     let identifier: String
     let handle: Int
+    var button: Int { handle }
+    var knownButtons = Set<Int>()
 
     init(_ handle: Int, pid: pid_t = 7, owner: String = "example.app", id: String = "menu") {
         self.handle = handle
@@ -29,6 +31,14 @@ enum DirectPressTests {
         let original = Button(1), fresh = Button(2), sibling = Button(3, id: "other")
         let blank = Button(1, id: "")
         check(original.replacement(in: [fresh, sibling]) == fresh, "Unique verified replacement")
+        var multi = original
+        multi.knownButtons = [original.handle, sibling.handle]
+        let renamedSibling = Button(sibling.handle, id: original.identifier)
+        guard multi.replacement(in: [renamedSibling]) == nil else {
+            print("FAIL: a previous sibling inherited the stale button's action and artwork identity")
+            exit(1)
+        }
+        check(multi.replacement(in: [fresh, sibling]) == fresh, "A new unique handle is a valid replacement")
         check(original.replacement(in: [original]) == nil, "Never repeat the original handle")
         check(original.replacement(in: [original, fresh]) == nil, "Old and new handles coexist")
         for changed in ["other", ""] {

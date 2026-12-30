@@ -31,21 +31,28 @@ enum OrganizerPolicy {
         }
 
         let rows = ItemPresentation.row(items)
-        let names = rows.map { row -> String in
+        var names = rows.map { row -> String in
             // A drawer title can contain live status text. Use only the app
             // name for sorting and searching, even for a multi-button owner.
             let title = row.item.detail.isEmpty ? row.title : ItemPresentation.displayName(for: row.item)
             let name = title.trimmingCharacters(in: .whitespacesAndNewlines)
             return name.isEmpty ? row.item.bundleID : name
         }
-        let duplicates = Dictionary(grouping: names, by: { $0.lowercased() })
+        // App names can themselves contain " · ". Reserve each generated
+        // label before deciding whether another literal name is unique.
+        var counts = Dictionary(names.map { ($0.lowercased(), 1) }, uniquingKeysWith: +)
+        for index in names.indices.sorted(by: { names[$0].utf8.count < names[$1].utf8.count }) {
+            if counts[names[index].lowercased()] != 1 {
+                names[index] += " · " + rows[index].item.bundleID
+                counts[names[index].lowercased(), default: 0] += 1
+            }
+        }
         let spellings = Dictionary(grouping: seen, by: { $0.lowercased() })
 
         return rows.indices.map { index -> IconOrganizer.Entry in
             let row = rows[index]
             let id = row.item.bundleID
-            let base = names[index]
-            let name = duplicates[base.lowercased()]?.count == 1 ? base : "\(base) · \(id)"
+            let name = names[index]
             let pinned = pins.keepsVisible(id)
             // A saved exception can predate a failed release. Until the
             // release succeeds, show the button where the drawer has it.
@@ -66,16 +73,17 @@ enum OrganizerPolicy {
             if spellings[id.lowercased()]?.count != 1 {
                 return entry(selected, movable: false, note: L("Conflicting app identifiers", "应用标识符冲突"))
             }
+            if mode == .hosted, !paused, !selected, !pinned, awaitingButtons.contains(id) {
+                // Incomplete owners are also excluded from native switch
+                // planning. Don't report a missing switch before the retry.
+                return entry(false, movable: false, note: L("Waiting for icons · ⌘R to retry", "图标尚未就绪 · ⌘R 重试"))
+            }
             if mode == .hosted && native && unavailable.contains(id) {
                 return entry(inDrawer.contains(id), movable: false,
                              note: L("No separate macOS switch", "没有可单独操作的 macOS 开关"))
             }
             if paused && mode != .unavailable {
                 return entry(selected, note: L("Applies when hiding resumes", "恢复隐藏后生效"))
-            }
-            if mode == .hosted, !selected, !pinned, awaitingButtons.contains(id) {
-                // A move cannot unblock an incomplete app. Refresh can.
-                return entry(false, movable: false, note: L("Waiting for icons · ⌘R to retry", "图标尚未就绪 · ⌘R 重试"))
             }
             if !native && (mode == .hosted || mode == .mirror) && selected == pinned {
                 // An in-flight filter or mirror refresh has not applied

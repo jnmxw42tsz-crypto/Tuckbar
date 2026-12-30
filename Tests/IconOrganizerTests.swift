@@ -46,6 +46,84 @@ private extension IconOrganizer {
                                refresh: { refreshes += 1 })
         ui.update(items)
         ui.checkInteraction(app, locked, chat, moves: { moves }, refreshes: { refreshes })
+        ui.checkSpecificResults(app, locked: locked, chat: chat, moves: { moves })
+        ui.checkDragStart(app)
+    }
+
+    func checkDragStart(_ app: Entry) {
+        let left = bar.table
+        let alpha = Entry(id: "test.alpha", name: "Alpha", icon: app.icon, inDrawer: false, note: nil, movable: true)
+        let next = Entry(id: "test.next", name: "Zulu", icon: app.icon, inDrawer: false, note: nil, movable: true)
+        let renamed = Entry(id: app.id, name: "New name", icon: app.icon, inDrawer: false, note: nil, movable: true)
+        let moved = Entry(id: app.id, name: app.name, icon: app.icon, inDrawer: true, note: nil, movable: true)
+        let locked = Entry(id: app.id, name: app.name, icon: app.icon, inDrawer: false, note: nil, movable: false)
+        let initial = [alpha, app, next]
+        // A refresh can occur after mouse-down but before the table asks
+        // which item goes on the pasteboard. No live drag is necessary.
+        func writer(_ changes: [[Entry]], row: Int = 1) -> Bool {
+            update(initial)
+            left.onClick?(1, 1)
+            for snapshot in changes { update(snapshot) }
+            return tableView(left, pasteboardWriterForRow: row) != nil
+        }
+        IconOrganizerTests.check(!writer([[app, next]]), "A shifted row cannot begin a drag for the next app")
+        IconOrganizerTests.check(writer([[app, next]], row: 0), "The original app remains draggable at its new index")
+        IconOrganizerTests.check(writer([[alpha, app]]), "Unrelated updates preserve a valid press")
+        for change in [[alpha, renamed, next], [alpha, next], [alpha, moved, next], [alpha, locked, next]] {
+            IconOrganizerTests.check(!writer([change, initial]), "An invalidated press cannot revive on a later refresh")
+        }
+        IconOrganizerTests.check(writer([]), "A fresh press on the same row works")
+        cancelGesture()
+    }
+
+    func checkSpecificResults(_ app: Entry, locked: Entry, chat: Entry, moves: () -> [String]) {
+        // The user typed the complete ID of the right-hand app. A similarly
+        // named helper in the left column must not become the arrow target.
+        let helper = Entry(id: chat.id + ".helper", name: "Agent", icon: app.icon,
+                           inDrawer: false, note: nil, movable: true)
+        let namesake = Entry(id: "test.other", name: chat.id, icon: app.icon,
+                             inDrawer: false, note: nil, movable: true)
+        let editor = NSTextView()
+        let before = moves().count
+        var failures: [String] = []
+        for selector in [#selector(NSResponder.insertNewline(_:)), #selector(NSResponder.moveDown(_:))] {
+            update([helper, namesake, chat])
+            search.stringValue = " " + chat.id.uppercased() + " "
+            let handled = control(search, textView: editor, doCommandBy: selector)
+            if !handled || drawer.selectedEntry?.id != chat.id || window.firstResponder !== drawer.table {
+                failures.append("Exact bundle ID selected \(bar.selectedEntry?.id ?? "nothing") in the other column")
+            }
+            let related = Entry(id: "test.related", name: locked.name + " Helper", icon: app.icon,
+                                inDrawer: true, note: nil, movable: true)
+            update([locked, related])
+            search.stringValue = locked.name
+            _ = control(search, textView: editor, doCommandBy: selector)
+            if bar.selectedEntry?.id != locked.id || drawer.selectedEntry != nil {
+                failures.append("A movable partial name displaced the exact locked app")
+            }
+        }
+        search.stringValue = ""
+        filterChanged()
+        update([app, helper])
+        // Reuse one actual cell as an NSTableView can do during a reload.
+        // An outstanding press belongs to the control that began tracking it.
+        let cell = tableView(bar.table, viewFor: bar.table.tableColumns[0], row: 0) as! Cell
+        let old = cell.subviews.compactMap { $0 as? NSButton }.first!
+        let priorAction = old.action!
+        cell.show(app, movable: true, token: buttonTokens[app.id]!) {}
+        if old.superview !== cell { failures.append("A stable refresh discarded the active control") }
+        var actions = 0
+        cell.show(helper, movable: true, token: UUID()) { actions += 1 }
+        old.performClick(nil)
+        // Simulate a queued target/action pair independently of the disabled button.
+        _ = cell.perform(priorAction, with: old)
+        if actions != 0 || moves().count != before { failures.append("The previous button moved a reused cell's new app") }
+        let current = cell.subviews.compactMap { $0 as? NSButton }.first!
+        current.performClick(nil)
+        if actions != 1 { failures.append("A fresh press must reach the new app exactly once") }
+        for problem in failures { print("FAIL:", problem) }
+        if !failures.isEmpty { exit(1) }
+        print("Exact search targets and recycled organizer controls passed.")
     }
 
     func checkInteraction(_ app: Entry, _ locked: Entry, _ chat: Entry, moves: () -> [String], refreshes: () -> Int) {

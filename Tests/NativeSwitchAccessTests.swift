@@ -26,6 +26,7 @@ private final class FixturePanel: NativeSwitchAccess.PanelPresenter {
 
 private final class FixtureBookmarks: NativeSwitchAccess.BookmarkAccess {
     var created: [URL] = []
+    var afterCreation: (() -> Void)?
     var resolved: URL?
     var stale = false
     var renewalFails = false
@@ -33,6 +34,7 @@ private final class FixtureBookmarks: NativeSwitchAccess.BookmarkAccess {
     func makeBookmark(for url: URL) throws -> Data {
         if renewalFails { throw NativeSwitchAccess.AccessError.unavailable }
         created.append(url)
+        afterCreation?()
         return Data((url.path + "#\(created.count)").utf8)
     }
 
@@ -55,9 +57,14 @@ private final class FixturePreferences: NativeSwitchAccess.PreferenceAccess {
     var afterRead: (() -> Void)?
     var failAtSync: Int?
     var cacheOnly = false
+    var pendingFlush: (() -> Void)?
 
     func synchronize(domain: String) -> Bool {
         syncCount += 1
+        if let flush = pendingFlush {
+            pendingFlush = nil
+            flush()
+        }
         return synchronizeResult && failAtSync != syncCount
     }
 
@@ -105,7 +112,11 @@ private enum NativeSwitchAccessTests {
     }
 
     static func main() throws {
-        let fixtureRoot = URL(fileURLWithPath: "/private/tmp", isDirectory: true)
+        let systemTest = ProcessInfo.processInfo.environment["TUCKBAR_TEST_NATIVE_PREFERENCES"] == "1"
+        let path = systemTest ? "/private/tmp" : FileManager.default.temporaryDirectory.path
+        let physical = realpath(path, nil)!
+        defer { free(physical) }
+        let fixtureRoot = URL(fileURLWithPath: String(cString: physical), isDirectory: true)
             .appendingPathComponent("tuckbar-native-switch-fixture-\(UUID().uuidString)", isDirectory: true)
         try! FileManager.default.createDirectory(at: fixtureRoot, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         defer { try? FileManager.default.removeItem(at: fixtureRoot) }
@@ -283,10 +294,49 @@ private enum NativeSwitchAccessTests {
         check(completion == [false, false] && !access.hasBookmark, "late selection cannot undo forget")
         check(preferences.writes.count == 4, "forget removes only local consent")
         try checkCacheOnlyRecovery(in: fixtureRoot)
-        if ProcessInfo.processInfo.environment["TUCKBAR_TEST_NATIVE_PREFERENCES"] == "1" {
+        try checkConcurrentEdits(in: fixtureRoot)
+        if systemTest {
             try checkSystemBackend(in: fixtureRoot)
         }
         print("NativeSwitchAccess checks=\(checks)")
+    }
+
+    static func checkConcurrentEdits(in root: URL) throws {
+        let file = root.appendingPathComponent("race.plist")
+        let keys = file.deletingPathExtension().path + "|trackedApplications"
+        let store = FixtureStore(), panel = FixturePanel(), bookmarks = FixtureBookmarks()
+        let preferences = FixturePreferences()
+        let access = NativeSwitchAccess(store: store, expectedFile: file, panelPresenter: panel,
+                                        bookmarks: bookmarks, preferences: preferences)
+        let cached = Data([1]), external = Data([2]), proposed = Data([3])
+        try saveFixture(cached, at: file)
+        panel.response = file
+        bookmarks.resolved = file
+        access.request { granted in check(granted, "Created original fixture grant") }
+        let original = store.saved
+        preferences.values[keys] = cached
+        check(try! access.read() == cached, "Initial comparison agreed")
+        try saveFixture(external, at: file)
+        // A synchronization can flush pending local edits. An already
+        // observable mismatch must be rejected before that side effect.
+        preferences.pendingFlush = { try! saveFixture(cached, at: file) }
+        var refused = false
+        do { try access.replace(cached, with: proposed) }
+        catch NativeSwitchAccess.AccessError.conflict { refused = true }
+        let preserved = refused && preferences.syncCount == 0 && preferences.writes.isEmpty
+
+        // A valid selection can disappear while the new bookmark is made.
+        // The previous grant must remain available for recovery.
+        bookmarks.afterCreation = { try! FileManager.default.removeItem(at: file) }
+        var granted = false
+        access.request { granted = $0 }
+        let keptGrant = !granted && store.saved == original
+        guard preserved && keptGrant else {
+            print("FAIL: stale cache syncs=\(preferences.syncCount) writes=\(preferences.writes.count)",
+                  "old grant preserved=\(keptGrant)")
+            exit(1)
+        }
+        checks += 2
     }
 
     static func checkCacheOnlyRecovery(in root: URL) throws {

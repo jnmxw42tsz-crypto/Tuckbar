@@ -12,7 +12,10 @@ final class BadgeCenter {
     private var state = BadgeState()
     private lazy var dock = DockBadges { [weak self] values, owners in
         guard let self else { return }
-        self.state.receiveDock(values, from: owners)
+        // A launch may end after the worker read its tile but before the
+        // workspace change is delivered. Keep other apps' verified counts.
+        let live = values.filter { self.state.launches[$0.key]?.isTerminated == false }
+        self.state.receiveDock(live, from: owners)
         if self.state.usesWeChatDock, self.menuTicket != nil { self.cancelMenuRead() }
         self.refresh()
     }
@@ -32,7 +35,7 @@ final class BadgeCenter {
     /// Rebind its observer and redraw from current state without polling again.
     func restoreButton() {
         observeAppearance()
-        render()
+        refresh(.button)
     }
 
     private func observeAppearance() {
@@ -40,27 +43,29 @@ final class BadgeCenter {
         appearance = status.button?.observe(\.effectiveAppearance) { [weak self] _, _ in
             DispatchQueue.main.async {
                 guard let self, !self.values.isEmpty else { return }
-                self.render(appearanceOnly: true)
+                self.refresh(.appearance)
             }
         }
     }
 
     func watch(_ items: [MenuItemRef]) {
         // Choose the same first item as the drawer for duplicate owners.
-        var owners = [String: pid_t]()
-        for item in items where BadgeTotal.eligible(item.bundleID) && owners[item.bundleID] == nil {
-            owners[item.bundleID] = item.pid
+        var launches = [String: NSRunningApplication]()
+        for item in items where BadgeTotal.eligible(item.bundleID) && launches[item.bundleID] == nil {
+            guard let app = item.classic?.application ?? item.originalOwner,
+                  app.processIdentifier == item.pid else { continue }
+            launches[item.bundleID] = app
         }
-        let previousOwners = state.owners
+        let previous = state.launches
         let previousLaunch = state.weChatLaunch
-        state.watchRunningApps(owners)
+        state.watchRunningApps(launches)
         let changedLaunch = previousLaunch != state.weChatLaunch
-        if previousOwners != state.owners || changedLaunch {
+        if previous != state.launches {
             labels.removeAll(keepingCapacity: true)
             for item in items where state.owners[item.bundleID] != nil && labels[item.bundleID] == nil {
                 labels[item.bundleID] = ItemPresentation.displayName(for: item)
             }
-            dock.watch(state.owners)
+            dock.watch(state.owners, launches: state.launches)
         }
         let current = items.first { $0.bundleID == BadgeState.weChat && $0.pid == state.owners[BadgeState.weChat] }
         if let current, changedLaunch || weChatItem?.identifier != current.identifier ||
@@ -100,17 +105,26 @@ final class BadgeCenter {
         guard menuTicket === request, let item = weChatItem else { return }
         MenuAccess.read({ request.isCancelled ? nil : MenuItems.weChatBadge(item) }) { [weak self] result in
             guard let self, self.menuTicket === request else { return }
-            self.state.receiveMenu(result, from: item.pid)
+            let running = self.state.weChatLaunch?.isTerminated == false
+            self.state.receiveMenu(running ? result : nil, from: item.pid)
             self.refresh()
+            guard running else { self.cancelMenuRead(); return }
             let work = DispatchWorkItem { [weak self] in self?.sampleWeChat(request) }
             self.next = work
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.25, execute: work)
         }
     }
 
-    private func refresh() {
-        let updated = state.values
-        guard values != updated else { return }
+    private enum Refresh { case counts, button, appearance }
+
+    private func refresh(_ reason: Refresh = .counts) {
+        // The other source can still hold a count for an exited launch
+        // while we wait for the new list of watched buttons.
+        let updated = state.values.filter { state.launches[$0.key]?.isTerminated == false }
+        guard values != updated else {
+            if reason != .counts { render(appearanceOnly: reason == .appearance) }
+            return
+        }
         values = updated
         drawer.updateBadges(updated)
         render()

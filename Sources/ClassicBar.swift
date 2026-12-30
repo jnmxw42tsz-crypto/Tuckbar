@@ -280,9 +280,33 @@ final class ClassicBar: NSObject {
         if incomplete {
             // Keep prior buttons for a slow owner in the inventory. A missing
             // response must never authorize a new fold or a duplicate button.
-            let replaced = Set(catalog.map(\.pid))
-            catalog += old.filter {
-                !replaced.contains($0.pid) && (snapshot.interrupted || unanswered.contains($0.pid))
+            let fresh = Dictionary(grouping: catalog, by: \.pid)
+            let previous = Dictionary(grouping: old, by: \.pid)
+            let retained = old.filter { item in
+                guard snapshot.confirmedOwners.contains(item.pid) else {
+                    return fresh[item.pid] == nil && (snapshot.interrupted || unanswered.contains(item.pid))
+                }
+                // Even a bar with no usable buttons can establish which
+                // children are gone, disabled or hidden. Only carry over
+                // an uncertain handle with no conflicting identity.
+                let group = fresh[item.pid] ?? []
+                guard unanswered.contains(item.pid), snapshot.unreadable.contains(item.button),
+                      snapshot.unreadableIDs[item.button].map({ $0 == item.identifier }) ?? true,
+                      let known = previous[item.pid], group.count < known.count else { return false }
+                return group.allSatisfy { current in
+                    !item.sameElement(as: current) && known.contains { sameButton($0, current) }
+                }
+            }
+            catalog += retained
+            if retained.contains(where: { snapshot.unreadable.contains($0.button) }) {
+                // Preserve the previous row order during partial refreshes.
+                // Reuse fresh metadata wherever the handle still matches.
+                let merged = Dictionary(grouping: catalog, by: \.pid)
+                let known = old.compactMap { prior in merged[prior.pid]?.first { sameButton(prior, $0) } }
+                let added = snapshot.items.filter { item in
+                    previous[item.pid]?.contains { sameButton(item, $0) } != true
+                }
+                catalog = known + added
             }
         }
         let candidates = catalog.filter { !pins.keepsVisible($0.bundleID) }

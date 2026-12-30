@@ -49,10 +49,34 @@ final class Visibility {
         hidden = []
     }
 
+    // Workspace enumeration can briefly omit a running helper. Before
+    // dropping a requested bundle, corroborate the same launch by PID.
+    // A stale bundle lookup or a PID reused by another launch cannot count.
+    private static func runningBundles(checking requested: Set<String>) -> Set<String> {
+        var running = Set(NSWorkspace.shared.runningApplications.compactMap {
+            $0.isTerminated ? nil : $0.bundleIdentifier
+        })
+        for id in requested.subtracting(running) where !id.isEmpty {
+            let matches = NSRunningApplication.runningApplications(withBundleIdentifier: id)
+            if matches.contains(where: { app in
+                guard !app.isTerminated, app.bundleIdentifier == id, app.processIdentifier > 0,
+                      let current = NSRunningApplication(processIdentifier: app.processIdentifier) else { return false }
+                return !current.isTerminated && current.bundleIdentifier == id && current.isEqual(app)
+            }) {
+                running.insert(id)
+            }
+        }
+        return running
+    }
+
+    static func runningTargets(_ requested: Set<String>) -> Set<String> {
+        requested.intersection(runningBundles(checking: requested))
+    }
+
     func apply(_ requested: Set<String>, keeping pins: MenuBarPins, completion: @escaping (Bool) -> Void) {
         baseline = nil
         let ownID = Bundle.main.bundleIdentifier ?? "local.tuckbar.MenuDrawer"
-        let running = Set(NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier))
+        let running = Self.runningBundles(checking: requested)
         let plan = pins.filter(requested: requested, running: running, ownID: ownID)
         let targets = plan.hidden
         guard !targets.isEmpty else {

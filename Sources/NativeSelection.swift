@@ -39,6 +39,8 @@ struct NativeSelection {
         let candidates = Dictionary(grouping: items, by: \.pid)
         let running = Dictionary(grouping: NSWorkspace.shared.runningApplications.filter { !$0.isTerminated },
                                  by: { $0.bundleIdentifier?.lowercased() ?? "" })
+        // A pinned helper can be running before it has a slot or a button.
+        var uncertain = awaitingButtons.union(pins.identifiers).subtracting(items.map(\.bundleID))
         let evidence = candidates.flatMap { pid, group -> [Owner] in
             let ids = Set(group.map(\.bundleID))
             guard ids.count == 1, let id = ids.first, MenuBarPins.canPin(id),
@@ -46,14 +48,17 @@ struct NativeSelection {
                   let app = matches.first, app.processIdentifier == pid, app.bundleIdentifier == id,
                   !app.isTerminated, let url = app.bundleURL,
                   let outer = NativeSwitches.outerOwner(for: id, bundleURL: url),
-                  !app.isTerminated else { return ids.map { Owner(id: $0, pid: pid, outer: nil) } }
+                  !app.isTerminated else {
+                uncertain.formUnion(ids)
+                return ids.map { Owner(id: $0, pid: pid, outer: nil) }
+            }
             return [Owner(id: id, pid: pid, outer: outer)]
         }
-        // A slot can precede a helper's first readable button. A stale
-        // switch may still list only its parent or another helper. Use
-        // the verified installation solely to block that shared switch.
-        var blocked = pins.identifiers
-        for pending in awaitingButtons.subtracting(items.map(\.bundleID)) {
+        // A stale switch may still list only the parent. Multiple copies
+        // of a helper cannot authorize a write, but each verified installation
+        // can veto its own parent's switch, just like a late first button.
+        var blocked = pins.identifiers.union(awaitingButtons)
+        for pending in uncertain {
             for app in running[pending.lowercased()] ?? [] {
                 guard let id = app.bundleIdentifier, let url = app.bundleURL,
                       let owner = NativeSwitches.outerOwner(for: id, bundleURL: url) else { continue }

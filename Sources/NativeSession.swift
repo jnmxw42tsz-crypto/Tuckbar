@@ -220,6 +220,49 @@ final class NativeSession {
         }
     }
 
+    // The last comparison can be the first time we see a manual re-enable.
+    // Drop those exact claims before returning a conflict, even on shutdown.
+    // An interrupted earlier write can have a larger undo set than claims.
+    private func checkedReplace(_ before: Data, with after: Data, previous: [Claim],
+                                staged: Bool = false, restoring: Bool = false) throws {
+        func abandon(_ latest: Data?) throws {
+            var enabled = Set<String>()
+            if let latest, !previous.isEmpty,
+               let observed = try? NativeSwitches.plan(data: latest, desired: [], owners: [:],
+                                                       previous: previous, held: []) {
+                enabled = observed.held
+            }
+            let remaining = previous.filter { !enabled.contains($0.owner) }
+            if staged || remaining != previous {
+                try save(committed: remaining)
+                overrides.formUnion(previous.filter { enabled.contains($0.owner) })
+                claims = remaining
+                hidden.subtract(enabled)
+            }
+            recoveryPending = restoring && !remaining.isEmpty
+        }
+
+        let latest: Data
+        do { latest = try read() }
+        catch { try abandon(nil); throw error }
+        guard latest == before else {
+            try abandon(latest)
+            throw Error.conflict
+        }
+        try verifyJournal()
+        do { try replace(before, after) }
+        catch Error.conflict {
+            // The backend guarantees no write. Observe any manual changes
+            // without replaying the request or adopting a proposed switch.
+            try abandon(previous.isEmpty ? nil : try? read())
+            throw Error.conflict
+        } catch {
+            // An uncertain write still needs the complete undo journal.
+            hidden.removeAll()
+            throw error
+        }
+    }
+
     private func commit(_ plan: NativeSwitches.Plan, before: Data) throws {
         if plan.data != before {
             // A pure release (including revealOnly) is already covered by
@@ -227,25 +270,7 @@ final class NativeSession {
             let stage = !Set(plan.claims).isSubset(of: Set(claims))
             if stage { try save(committed: claims, staged: plan.claims) }
             recoveryPending = true
-            do {
-                guard try read() == before else { throw Error.conflict }
-            } catch {
-                if stage { try save(committed: claims) }
-                recoveryPending = false
-                throw error
-            }
-            try verifyJournal()
-            do { try replace(before, plan.data) }
-            catch Error.conflict {
-                // This error guarantees the replacement was never written.
-                if stage { try save(committed: claims) }
-                recoveryPending = false
-                throw Error.conflict
-            } catch {
-                // The backend may have written before reporting an error.
-                hidden.removeAll()
-                throw error
-            }
+            try checkedReplace(before, with: plan.data, previous: claims, staged: stage)
         }
         if plan.claims != claims || recoveryPending {
             recoveryPending = true
@@ -270,8 +295,11 @@ final class NativeSession {
         hidden.removeAll()
         guard let previous = journal?.undo, !previous.isEmpty else { throw Error.invalidJournal }
         let before = try read()
+        // An idle session can acquire another copy's journal. Only switches
+        // observed enabled in this snapshot can be dropped before the write.
+        // Keep prior manual holds for subsequent hide requests.
         let plan = try NativeSwitches.plan(data: before, desired: [], owners: [:],
-                                           previous: previous, held: held)
+                                           previous: previous, held: [])
         if plan.data != before {
             // Shrink the undo set before retryable work. A user who has
             // re-enabled an app can turn it off again during recovery.
@@ -281,9 +309,13 @@ final class NativeSession {
                 claims = remaining
                 overrides.formUnion(previous.filter { plan.held.contains($0.owner) })
             }
-            guard try read() == before else { throw Error.conflict }
-            try verifyJournal()
-            try replace(before, plan.data)
+            do {
+                try checkedReplace(before, with: plan.data, previous: remaining, restoring: true)
+            } catch Error.conflict where !active {
+                // The last comparison found every remaining switch enabled.
+                // The journal is already clear and there is nothing to retry.
+                return
+            }
         }
         // The old journal is already a superset of this restore-only plan.
         // Keep it in place until the write has been confirmed.

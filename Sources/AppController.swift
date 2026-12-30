@@ -110,6 +110,7 @@ final class AppController: NSObject, NSApplicationDelegate {
     private var readingMeters = false
     private var pendingMeterLaunches: Set<pid_t> = []
     private var meterRetry: DispatchWorkItem?
+    private var missingMeterTicks = 0
     private var nativeTemporaryID: String?
     private var nativePeers: [NSRunningApplication]?
     private var nativeRecoveryBlocked = false
@@ -327,6 +328,7 @@ final class AppController: NSObject, NSApplicationDelegate {
                 // Resume only once the button can be used again.
                 scheduleRefresh()
             }
+            checkForLateMeter()
         } else if phase != .permission {
             setUpAccess()
         }
@@ -450,23 +452,28 @@ final class AppController: NSObject, NSApplicationDelegate {
         }
     }
 
+    // A restored button or newly granted access can precede the timer.
+    // An explicit open should not get stuck on the obsolete prompt.
+    private var promptResolved: Bool {
+        (phase == .waitingForTray && status.button != nil) || (phase == .permission && AXIsProcessTrusted())
+    }
+
     @objc private func showOverview() {
         guard phase != .exiting else { return }
+        clockClick &+= 1
+        openAfterDiscovery = false
         ensureButtonVisible()
-        if setup.isVisible {
+        if setup.isVisible && !promptResolved {
             updateOverview()
             setup.bringForward()
             return
         }
-        if phase == .waitingForTray {
-            if status.button == nil { showTrayRetry() } else { start() }
-            return
-        }
-        if phase == .permission || phase == .failed || phase == .unsupported {
+        if phase == .waitingForTray && status.button == nil { showTrayRetry(); return }
+        if phase == .permission || phase == .failed || phase == .unsupported || phase == .waitingForTray {
             start()
-            return
+            if phase == .waitingForTray { showTrayRetry(); return }
+            if setup.isVisible { return }
         }
-        openAfterDiscovery = false
         drawer.close()
         if phase == .opening { finishDirectPress() }
         if phase == .temporary { endTemporaryIcon() }
@@ -735,6 +742,7 @@ final class AppController: NSObject, NSApplicationDelegate {
         let bundles = concealedBundles
         visibility.apply(bundles, keeping: pins) { [weak self] success in
             guard let self, self.revision == token else { return }
+            guard AXIsProcessTrusted() else { self.setUpAccess(); return }
             guard success else { self.showFailure(); return }
             self.phase = .ready
             if self.visibility.isFiltering {
@@ -769,10 +777,7 @@ final class AppController: NSObject, NSApplicationDelegate {
         transition(to: .filtering)
         tuckedExtras = []
         nativeTemporaryID = nil
-        // Keep incomplete helpers in the evidence for shared switches.
-        // These temporary exclusions never change saved user choices.
-        let visible = MenuBarPins(saved: Array(pins.identifiers.union(awaitingButtons)))
-        let selection = NativeSelection(items: activeCatalog, pins: visible, awaitingButtons: awaitingButtons)
+        let selection = NativeSelection(items: activeCatalog, pins: pins, awaitingButtons: awaitingButtons)
         do {
             try nativeSession.apply(selection.desired, owners: selection.owners)
             nativeHintText = nil
@@ -898,9 +903,10 @@ final class AppController: NSObject, NSApplicationDelegate {
     private func invokeTray(options: Bool) {
         guard phase != .exiting, drawer.usesInteractiveEvents, !requestingNativeAccess,
               !showingOptions, NSApp.modalWindow == nil else { return }
+        clockClick &+= 1
         ensureButtonVisible()
         if setup.isVisible {
-            guard setup.isOverview else { setup.bringForward(); return }
+            guard setup.isOverview || (!options && promptResolved) else { setup.bringForward(); return }
             setup.dismiss()
         }
         if options {
@@ -917,7 +923,9 @@ final class AppController: NSObject, NSApplicationDelegate {
             return
         }
         if phase == .permission || phase == .failed || phase == .unsupported || phase == .waitingForTray {
+            let requested = toggle ? !openAfterDiscovery : true
             start()
+            if phase == .starting || phase == .filtering { openAfterDiscovery = requested }
             return
         }
         guard AXIsProcessTrusted() else { setUpAccess(); return }
@@ -991,9 +999,13 @@ final class AppController: NSObject, NSApplicationDelegate {
 
     @objc private func showOrganizer() {
         guard AXIsProcessTrusted(), !nativeRecoveryBlocked, phase != .exiting else { return }
+        clockClick &+= 1
         drawer.close()
         if phase == .temporary { endTemporaryIcon() }
         if phase == .opening { finishDirectPress() }
+        // Returning the original can enter recovery and close this window.
+        // Never resurrect its stale move controls over that recovery state.
+        guard !nativeRecoveryBlocked, phase != .permission, phase != .exiting, AXIsProcessTrusted() else { return }
         if organizer == nil {
             organizer = IconOrganizer(move: { [weak self] id, toDrawer in
                 self?.moveOrganizerItem(id, toDrawer: toDrawer)
@@ -1086,10 +1098,16 @@ final class AppController: NSObject, NSApplicationDelegate {
         // Enumeration and lookup can briefly disagree. Keep an omitted
         // helper only if direct lookup still confirms the exact same launch.
         var unresolvedOwner = false
-        for (pid, item) in organizerMeters where owners[pid] == nil {
-            guard let original = item.originalOwner, !original.isTerminated else { continue }
-            if let current = NSRunningApplication(processIdentifier: pid) {
-                if !current.isTerminated, current.bundleIdentifier == item.bundleID, current.isEqual(original) {
+        for (pid, original) in meterOwners where owners[pid] == nil {
+            guard let id = original.bundleIdentifier, !original.isTerminated else { continue }
+            // A workspace callback can arrive before both the workspace
+            // list and PID lookup settle. A bundle lookup may still confirm
+            // this exact launch. Never adopt a replacement through this path.
+            let current = NSRunningApplication(processIdentifier: pid) ??
+                NSRunningApplication.runningApplications(withBundleIdentifier: id)
+                    .first { $0.processIdentifier == pid }
+            if let current {
+                if !current.isTerminated, current.bundleIdentifier == id, current.isEqual(original) {
                     owners[pid] = current
                 }
             } else {
@@ -1103,9 +1121,10 @@ final class AppController: NSObject, NSApplicationDelegate {
         meterRetry = nil
         meterRead += 1
 
-        // A manual snapshot can omit a still-running helper. Confirm that
-        // once, without delaying an exit notification or a PID replacement.
-        if unresolvedOwner, !onlyIfChanged, !recheckingOwner {
+        // Both manual refreshes and workspace notifications can briefly
+        // miss a live helper, even before its first button was published.
+        // A confirmed termination or PID replacement needs no grace period.
+        if unresolvedOwner, !recheckingOwner {
             scheduleMeterRetry(after: 0.35) { controller in
                 controller.refreshOrganizerMeters(recheckingOwner: true)
                 controller.updateOrganizer()
@@ -1144,12 +1163,28 @@ final class AppController: NSObject, NSApplicationDelegate {
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
-    private enum MeterPass { case initial, confirm, delayed }
+    // A helper can publish its first button after the entire startup
+    // retry window. Use the existing 1.5 s permission timer, and ask only
+    // while the organizer is open and the locked row is actually missing.
+    private func checkForLateMeter() {
+        guard phase == .ready || phase == .paused, !drawer.isVisible,
+              organizer?.isVisible == true, !nativeRecoveryBlocked, !meterOwners.isEmpty,
+              organizerMeters.isEmpty, meterRetry == nil, !readingMeters else { return }
+        missingMeterTicks += 1
+        guard missingMeterTicks >= 4 else { return }
+        missingMeterTicks = 0
+        let owners = meterOwners.filter { !$0.value.isTerminated }.compactMapValues(\.bundleIdentifier)
+        guard !owners.isEmpty else { return }
+        readOrganizerMeters(owners, request: meterRead, pass: .poll)
+    }
+
+    private enum MeterPass { case initial, confirm, delayed, poll }
 
     // A verified meter can rebuild all its buttons for longer than the
     // first 350 ms. Require a third complete miss after the rebuild window.
     private func readOrganizerMeters(_ owners: [pid_t: String], request: Int,
                                      pass: MeterPass = .initial, previousEmpty: Set<pid_t> = []) {
+        missingMeterTicks = 0
         readingMeters = true
         MenuAccess.read({ MenuItems.organizerMeters(for: owners) }) { [weak self] readings in
             guard let self else { return }
@@ -1185,9 +1220,11 @@ final class AppController: NSObject, NSApplicationDelegate {
                 case .delayed:
                     self.pendingMeterLaunches.remove(pid)
                     if empty.contains(pid) { self.organizerMeters[pid] = nil }
+                case .poll:
+                    break
                 }
             }
-            self.updateOrganizer()
+            if pass != .poll || !self.organizerMeters.isEmpty { self.updateOrganizer() }
             guard !retry.isEmpty else { return }
             self.scheduleMeterRetry(after: pass == .initial ? 0.35 : 1.65) { [retry, empty] controller in
                 controller.readOrganizerMeters(retry, request: request,
@@ -1200,7 +1237,11 @@ final class AppController: NSObject, NSApplicationDelegate {
         let current = activeCatalog
         var unavailable = Set<String>()
         if nativeModeEnabled {
-            let candidates = NativeSelection(items: current, pins: MenuBarPins(), awaitingButtons: awaitingButtons)
+            // Inspect visible pins as possible moves, but keep protecting
+            // the switches of running pinned helpers with no button yet.
+            let missingPins = pins.identifiers.subtracting(current.map(\.bundleID))
+            let candidates = NativeSelection(items: current, pins: MenuBarPins(saved: Array(missingPins)),
+                                             awaitingButtons: awaitingButtons)
             let usable = (try? nativeSession.availableForOrganizer(owners: candidates.owners)) ?? []
             unavailable = Set(current.map(\.bundleID)).subtracting(usable)
             // A saved pin for an enclosing app protects its helper even
@@ -1761,7 +1802,8 @@ final class AppController: NSObject, NSApplicationDelegate {
         let hostChanged = menuHost != lastHost
         guard owners != recentOwners || hostChanged || !expired.isEmpty else { return }
         if drawer.isVisible && (hostChanged || stale.contains(where: {
-            nativeModeEnabled ? nativeSession.hidden.contains($0.bundleID) : !pins.keepsVisible($0.bundleID)
+            nativeModeEnabled ? nativeSession.hidden.contains($0.bundleID) :
+                !pins.keepsVisible($0.bundleID) && !awaitingButtons.contains($0.bundleID)
         })) { drawer.close() }
         if let item = temporaryOwner, !owners.contains(item.pid) || hostChanged || !currentOwner(of: item) ||
             (nativeModeEnabled && !hasSingleOriginal(item)) ||
@@ -1872,6 +1914,7 @@ final class AppController: NSObject, NSApplicationDelegate {
         let remaining = visibility.hidden.intersection(concealedBundles)
         visibility.apply(remaining, keeping: pins) { [weak self] success in
             guard let self, self.revision == token else { return }
+            guard AXIsProcessTrusted() else { self.setUpAccess(); return }
             guard success else { self.showFailure(); return }
             self.phase = .ready
             if self.visibility.isFiltering { self.installClockMonitor() }
@@ -1943,11 +1986,14 @@ final class AppController: NSObject, NSApplicationDelegate {
         func apply(_ host: BarInventory<MenuItemRef>) -> (inventory: BarInventory<MenuItemRef>, deferred: Set<String>) {
             let needed = previous.filter { $0.isSupplementary || host.slots[$0.pid, default: 0] == 0 }
             let supplementary = Set(needed.filter(\.isSupplementary).map(\.pid))
+            // Share the previous four-owner ceiling. Let a slow app use
+            // spare time for the final membership check when fewer apply.
+            let budget = min(0.24, 0.4 / Double(max(1, selected.count)))
             return host.recheckingExtras(needed, selected: selected) { pid, id in
-                // For a previously verified extras-only owner a timeout is
-                // inconclusive. Pure host buttons still follow host removal.
-                let reply = MenuItems.supplementaryReading(for: [pid: id], skipping: [], budget: 0.1)
-                return supplementary.contains(pid) ? reply : (reply ?? [])
+                // A missing extras bar is normal for a host-only owner.
+                // A timeout reading an existing one never confirms removal.
+                MenuItems.supplementaryReading(for: [pid: id], skipping: [], budget: budget,
+                                               hostOnly: !supplementary.contains(pid))
             }
         }
     }
@@ -2054,7 +2100,7 @@ final class AppController: NSObject, NSApplicationDelegate {
                 let remaining = deadline - ProcessInfo.processInfo.systemUptime
                 guard remaining > 0.08 else { break }
                 extras += MenuItems.supplementaryItems(for: [request.pid: request.bundleID], skipping: [],
-                                                       budget: min(0.18, remaining))
+                                                       budget: min(0.24, remaining))
                 checked.append(request)
             }
             let result = visible.apply(host.addingUnseenOwners(extras, excluding: known))
@@ -2126,8 +2172,7 @@ final class AppController: NSObject, NSApplicationDelegate {
             if self.startupCheckDeadline > ProcessInfo.processInfo.systemUptime {
                 self.scheduleFollowUp(at: self.startupCheckDeadline)
             }
-            if self.nativeModeEnabled ||
-                self.concealedBundles.intersection(Set(NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier))) != self.visibility.hidden {
+            if self.nativeModeEnabled || Visibility.runningTargets(self.concealedBundles) != self.visibility.hidden {
                 self.applySelection()
             } else {
                 self.watchHiddenItems()
@@ -2445,6 +2490,7 @@ final class AppController: NSObject, NSApplicationDelegate {
 
     private func showOptions(from sender: NSButton? = nil) {
         guard !showingOptions, phase != .exiting, !requestingNativeAccess else { return }
+        clockClick &+= 1
         showingOptions = true
         defer { showingOptions = false }
         openAfterDiscovery = false

@@ -111,6 +111,15 @@ enum OrganizerPolicyTests {
         let alias = MenuItemRef(first.bundleID.uppercased(), "Other")
         let conflicts = entries([first, alias], drawer: [first.bundleID])
         precondition(conflicts.count == 2 && conflicts.allSatisfy { !$0.movable && $0.note != nil })
+        // A third app may have the same literal title as the disambiguated
+        // label of one of two helpers sharing a parent name.
+        let literal = MenuItemRef("example.literal", "Reader · example.reader")
+        let colliding = entries([literal, first, copy], paused: true)
+        guard Set(colliding.map { $0.name.lowercased() }).count == 3 else {
+            print("FAIL: distinct apps still have identical organizer labels", colliding.map(\.name))
+            exit(1)
+        }
+        precondition(entries([copy, first, literal], paused: true).map(\.name) == colliding.map(\.name))
     }
 
     private static func testPlacement() {
@@ -128,6 +137,8 @@ enum OrganizerPolicyTests {
             let pending = entries([app], native: native, awaiting: selected)[0]
             precondition(!pending.inDrawer && !pending.movable &&
                          pending.note == L("Waiting for icons · ⌘R to retry", "图标尚未就绪 · ⌘R 重试"))
+            let unverified = entries([app], native: native, unavailable: selected, awaiting: selected)[0]
+            precondition(unverified.note == pending.note && !unverified.movable)
             let paused = entries([app], native: native, paused: true, awaiting: selected)[0]
             precondition(paused.inDrawer && paused.movable)
             let pinned = entries([app], pins: [id], native: native, awaiting: selected)[0]

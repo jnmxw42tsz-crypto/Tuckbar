@@ -173,6 +173,7 @@ enum StatusArtworkTests {
     private static func checkGrayLabels() {
         for type in [UTType.png, .tiff] {
             let neutral = raster(type) { x, y in (5...20).contains(x) && (6...25).contains(y) ? gray : clear }
+            let opaque = raster(type) { x, y in (5...20).contains(x) && (6...25).contains(y) ? gray : white }
             for (owner, label, expected, opposite) in [(chat, "blue dot", ArtworkMark.blueDot, "red dot"),
                                                        (codex, "蓝点", .blueDot, "红点"),
                                                        (weChat, "红点", .redDot, "蓝点")] {
@@ -183,6 +184,9 @@ enum StatusArtworkTests {
                 let shown = active?.presentation()
                 check(shown?.mark == expected && shown?.needsDot == true && shown?.image?.isTemplate == false,
                       "Show a verified dot on a gray glyph without changing its tint.")
+                let solid = ArtworkFrame(owner: owner, data: opaque, buttonLabels: [label])?.presentation()
+                check(solid?.needsDot == true && solid?.image?.isTemplate == false,
+                      "A verified dot was lost on an opaque grayscale glyph for \(owner).")
                 let fromImage = ArtworkFrame(owner: owner, data: neutral, imageLabels: [label], previous: active)
                 check(fromImage?.presentation().needsDot == true, "The image can supply the explicit dot label.")
                 for labels in [[], [opposite], [label, "no dot"], [label, opposite]] {
@@ -210,7 +214,7 @@ enum StatusArtworkTests {
         case slanted, pinched, cross, tallCross, wideCross, hourglass
     }
 
-    private static func glyph(_ color: Pixel, _ shape: Shape, type: UTType) -> Data {
+    private static func glyph(_ color: Pixel, _ shape: Shape, type: UTType, opaque: Bool = false) -> Data {
         let side = shape == .large ? 18 : (shape == .smallDisk ? 4 : 8)
         let left = shape == .left ? 2 : 26
         let top = shape == .low ? 24 : 6
@@ -235,13 +239,18 @@ enum StatusArtworkTests {
                 case .hourglass: filled = v == 0 || v == 7 || (1...6).contains(u)
                 default: filled = dx * dx + dy * dy <= side * side
                 }
-                if filled, shape == .softDisk, abs(dx) == 7 || abs(dy) == 7 {
+                if opaque, shape == .softDisk, dx * dx + dy * dy == 74 {
+                    // Antialiasing against a white background leaves a pale rim.
+                    return color.0 > color.2 ? (255, 222, 217, 255) : (217, 224, 255, 255)
+                }
+                if filled, !opaque, shape == .softDisk, abs(dx) == 7 || abs(dy) == 7 {
                     func fade(_ channel: UInt8) -> UInt8 { UInt8(Int(channel) * 100 / 255) }
                     return (fade(color.0), fade(color.1), fade(color.2), 100)
                 }
                 if filled { return color }
             }
-            return shape != .noGlyph && (12..<24).contains(x) && (8..<24).contains(y) ? gray : clear
+            if shape != .noGlyph && (12..<24).contains(x) && (8..<24).contains(y) { return gray }
+            return opaque ? white : clear
         }
     }
 
@@ -377,6 +386,9 @@ enum StatusArtworkTests {
                       read(tiff) == nil, "Unchanged tiny pixels overrode an explicit clear.")
                 if owner == weChat {
                     history = EmbeddedBadgeHistory()
+                    check(read(png, [positive], stamp: ["badge 2"])?.mark == mark,
+                          "A confirmed tiny red dot suppressed the separate unread number.")
+                    history = EmbeddedBadgeHistory()
                     check(read(png, stamp: ["badge 2"])?.mark == .embeddedCount("2") &&
                           read(tiff, ["no dot"]) == nil && read(png, [positive]) == nil,
                           "A dot label exposed a disputed numeric image.")
@@ -446,6 +458,28 @@ enum StatusArtworkTests {
                 previous = history.verified(frame, disputedPixels: disputed)
                 return previous
             }
+            let opaque = glyph(color, .disk, type: .png, opaque: true)
+            let alternate = glyph(color, .disk, type: .tiff, opaque: true)
+            let unknown = sample(opaque)
+            check(unknown?.data == opaque && unknown?.mark == nil,
+                  "Opaque artwork alone established a status for \(owner).")
+            check(sample(opaque, button: [label])?.mark == mark && sample(opaque, image: ["no dot"]) == nil,
+                  "A labeled disk on opaque artwork survived a clear for \(owner).")
+            previous = nil
+            check(sample(alternate) == nil && sample(opaque, button: [label])?.mark == mark,
+                  "Reopening must respect a clear until the app confirms the disk for \(owner).")
+            check(sample(nil, button: ["无状态点"]) == nil && sample(opaque) == nil,
+                  "A label-only clear lost the last opaque disk for \(owner).")
+            let soft = glyph(color, .softDisk, type: .png, opaque: true)
+            check(sample(soft, button: [label])?.mark == mark && sample(soft, button: ["no dot"]) == nil &&
+                  sample(soft) == nil, "A faint rim on an opaque disk defeated the clear for \(owner).")
+            for shape in [Shape.square, .isolatedPixel, .outline, .hollow, .noGlyph, .multicolor] {
+                let art = glyph(color, shape, type: .png, opaque: true)
+                check(sample(art, button: ["no dot"])?.data == art,
+                      "A clear removed ordinary opaque \(shape) artwork for \(owner).")
+            }
+            history = EmbeddedBadgeHistory()
+            previous = nil
             check(!history.hasEvidence && sample(disk)?.mark == mark && history.hasEvidence,
                   "Only a sampled disk should establish initial history for \(owner).")
             check(sample(disk, button: ["no dot"]) == nil && history.hasEvidence,
@@ -563,7 +597,10 @@ enum StatusArtworkTests {
               "A malformed image response must fall back without a stale mark.")
         for pair in [["badge 3", "badge 4"], ["badge 3", "badge 3+"],
                      ["badge 3", "角标：0"], ["Badge: 0", "badge 3"],
-                     ["badge 3", "角标：０"], ["badge 3", "badge 100"]] {
+                     ["badge 3", "角标：０"], ["badge 3", "badge 100"],
+                     ["badge 3", "角标： ０"], ["Badge:  4", "badge 3"],
+                     ["badge 3", "Badge:0"], ["Badge:\t0", "badge 3"], ["badge 3", "角标: 0"],
+                     ["Badge：０", "badge 3"], ["badge 3", "Badge:\u{a0}0"]] {
             for previous in [nil, stamped] {
                 check(ArtworkFrame(owner: weChat, data: plain, imageLabels: pair, previous: previous) == nil,
                       "Do not show disputed numeric artwork as a plain glyph or a confirmed count: \(pair).")

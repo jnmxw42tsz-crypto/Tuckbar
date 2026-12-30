@@ -14,6 +14,16 @@ Tuckbar targets macOS 12 Monterey and later. The universal app includes native c
 | macOS 28 or later | `mirror` | Simulated coverage only. Builds 14–20 skip the private interface and native switch recovery. The second row leaves original icons visible. |
 | macOS 27 without that interface | `mirror` | The second row should leave original icons visible. Desktop verification remains open. |
 
+## Tuckbar 1.4.4 build 21
+
+**Tray and organizer.** The first click after tray recovery can open the row once discovery finishes. Another click cancels it. A newer tray or organizer action cancels a pending clock click. The organizer rechecks a missing iStat entry while open and revalidates the app under a drag before moving it. [Controller tests](../Tests/OrganizerControllerTests.swift) cover interrupted permission, delayed callbacks and workspace lookups.
+
+**Buttons and badges.** Incomplete button lists cannot authorize a new fold. A previously known sibling cannot inherit a missing button’s click or artwork through a reused identifier. The [classic session](../Tests/ClassicSessionTests.swift) and [direct press](../Tests/DirectPressTests.swift) tests cover slow responses and changing identities. [Image tests](../Tests/StatusArtworkTests.swift) cover explicit dot clears on opaque and transparent icons. Late counts from a terminated app are discarded.
+
+**Optional native hiding.** A running pinned helper protects its parent’s switch even before it publishes a button. The [session tests](../Tests/NativeSessionTests.swift) cover manual changes, two sessions and interrupted writes. These tests use separate simulated stores. A concurrent edit after the final comparison is still possible.
+
+**Limits.** Build 21 uses offscreen tests and synthetic app data. The build 20 desktop results below apply to build 20 only. Real notification transitions, live menu actions, multiple displays, system switch recovery and installation on other Macs still need desktop verification.
+
 ## Tuckbar 1.4.4 build 20
 
 **iStat Menus.** The organizer keeps one locked entry while iStat rebuilds its menu buttons. A missing Accessibility value is inconclusive. After two complete empty readings, Tuckbar checks once more before retiring the entry. It drops a confirmed exit or replacement immediately. This recovery applies only to the locked meter entry. It does not change the targets for menu clicks.

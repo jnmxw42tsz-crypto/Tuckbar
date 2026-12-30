@@ -183,6 +183,12 @@ enum ProbeTests {
         let initial = pins.filter(requested: running, running: running, ownID: own)
         check(initial.hidden == [app, weChat] && initial.allowed.isSuperset(of: running.subtracting(initial.hidden)),
               "Keep iStat, Tuckbar and macOS items on the native bar")
+        let protected: Set<String> = ["", "invalid id", "COM.APPLE.MenuBarAgent", own.uppercased(),
+                                      "COM.BJANGO.ISTATMENUS.Status", "com.surteesstudios.BARTENDER"]
+        let divider = "com.surteesstudios.Bartender"
+        let mixed = protected.union([app, divider])
+        let validated = pins.filter(requested: mixed, running: mixed, ownID: own)
+        check(validated.hidden == [app, divider], "Only valid app IDs and the explicit divider exception can be hidden")
         for id in ["", "   ", "invalid id", "com.apple.MenuBarAgent", own, "com.surteesstudios.Bartender",
                    "com.bjango.istatmenus", "COM.BJANGO.ISTATMENUS.Status"] {
             pins.toggle(id)

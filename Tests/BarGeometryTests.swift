@@ -125,6 +125,44 @@ enum BarGeometryTests {
                "row below the secondary bar with negative origin")
         expect(BarLayout.frame(for: CGSize(width: 2600, height: 54), below: lower, on: below),
                CGRect(x: 228, y: -83, width: 1904, height: 54), "wide row shrinks to the new display")
+        // The cached host slot may be next to the live AppKit frame.
+        // A padded hit on the cache must never beat an actual hit.
+        var failures: [String] = []
+        let stale = laptop.offsetBy(dx: -laptop.width, dy: 0)
+        if anchor(laptop.minX + 1, 962, on: main, [stale, laptop]) != laptop {
+            failures.append("The stale slot's two-point padding won over the live tray")
+        }
+        // Both rectangles contain the opening click. The next click can
+        // land in the newly expanded badge area and must still hit the tray.
+        let expanded = CGRect(x: laptop.maxX - 46, y: laptop.minY, width: 46, height: laptop.height)
+        let hostSlots = [laptopSlot, leftSlot]
+        let live = BarLayout.anchorFrames(button: expanded, hostFrames: hostSlots, primaryTop: main.maxY)
+        expect(anchor(laptop.midX, 962, on: main, live), expanded, "overlap prefers the expanded live tray")
+        expect(anchor(-197, 970, on: left, live), before, "the host replica on another display remains usable")
+        let smaller = BarLayout.anchorFrames(button: laptop, hostFrames: [convert(expanded)], primaryTop: main.maxY)
+        expect(anchor(laptop.midX, 962, on: main, smaller), laptop, "a cleared badge shrinks the tray hit area")
+        let absent = BarLayout.anchorFrames(button: nil, hostFrames: hostSlots, primaryTop: main.maxY)
+        expect(anchor(laptop.midX, 962, on: main, absent), laptop, "a missing live button keeps the host slot")
+        let adjacent = CGRect(x: -30, y: 954, width: 34, height: 22)
+        if anchor(700, 400, on: main, [adjacent, laptop]) != laptop {
+            failures.append("A slot centered on the other display displaced the real anchor")
+        }
+        let above = CGRect(x: 600, y: main.maxY - 2, width: 34, height: 24)
+        if anchor(700, 400, on: main, [above, laptop]) != laptop {
+            failures.append("A stale slot on the display above crossed the top edge")
+        }
+        if anchor(700, 400, on: main, [.infinite, laptop]) != laptop {
+            failures.append("An invalid host slot displaced the real anchor")
+        }
+        for pointerX in [left.minX + 1, left.maxX - 1] {
+            let fallback = anchor(pointerX, 975, on: left, [])
+            if !left.contains(fallback) || !fallback.contains(CGPoint(x: pointerX, y: 975)) {
+                failures.append("The fallback click area spilled on to the next display at x=\(pointerX)")
+            }
+        }
+        for problem in failures { print("FAIL:", problem) }
+        if !failures.isEmpty { exit(1) }
+        checks += 6
         print("Bar geometry passed \(checks) checks.")
     }
 }

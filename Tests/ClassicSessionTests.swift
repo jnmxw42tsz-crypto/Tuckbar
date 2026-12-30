@@ -97,6 +97,7 @@ struct MenuItemRef {
     let pid: pid_t
     let frame: CGRect
     var token: Int = 0
+    var button: Int { token }
     var identifier = ""
     var visibleInExtrasBar: Bool?
     var bundleID: String { "fixture.\(pid)" }
@@ -111,6 +112,9 @@ struct ClassicMenuSnapshot {
     let items: [MenuItemRef]
     var blocked: [CGRect] = []
     var unresolved: Set<pid_t> = []
+    var unreadable: Set<Int> = []
+    var unreadableIDs: [Int: String] = [:]
+    var confirmedOwners: Set<pid_t> = []
     var unanswered: Set<pid_t> = []
     var interrupted = false
     var complete = true
@@ -303,15 +307,84 @@ enum ClassicSessionTests {
         bar.stop()
 
         MenuItems.trusted = true
+        var buttons = [Int]()
         let mirror = ClassicBar(mode: .mirror, tray: tray, defaults: defaults, canUpdate: { true },
-                                publish: { _, row in rows.append(row.map(\.pid)) },
+                                publish: { _, row in rows.append(row.map(\.pid)); buttons = row.map(\.button) },
                                 lostAccess: { preconditionFailure("Unexpected access loss") })
         mirror.start(pins: pins)
         scan(open, visible)
         mirror.adjustDivider()
         precondition(rows.count == beforeLoss + 1 && rows.last == [1, 3] && system.divider == nil,
                      "Row-only mode cannot install a divider, even manually")
+        let sibling = MenuItemRef(pid: 1, frame: slot(1040), token: 1, identifier: "second")
+        let siblings = ClassicMenuSnapshot(items: [items[0], sibling])
+        let partial = ClassicMenuSnapshot(items: [items[0]], unresolved: [1], unreadable: [sibling.button],
+                                          confirmedOwners: [1], complete: false, completeExceptForUnplacedItems: false)
+        mirror.refresh()
+        scan(open, siblings)
+        precondition(rows.last == [1, 1])
+        mirror.refresh()
+        scan(open, partial)
+        guard buttons == [0, 1], system.divider == nil else {
+            print("FAIL: a partially unreadable app lost a previously verified sibling in the mirror row")
+            exit(1)
+        }
+        mirror.refresh()
+        scan(open, ClassicMenuSnapshot(items: [items[0]]))
+        precondition(rows.last == [1], "An authoritative read must retire a removed button")
+        mirror.refresh()
+        scan(open, siblings)
+        mirror.refresh()
+        scan(open, ClassicMenuSnapshot(items: [MenuItemRef(pid: 1, frame: left, token: 2)],
+                                       unresolved: [1], unreadable: [sibling.button], confirmedOwners: [1], complete: false,
+                                       completeExceptForUnplacedItems: false))
+        precondition(rows.last == [1], "A rebuilt button must never be mixed with old siblings")
+        mirror.refresh()
+        scan(open, siblings)
+        mirror.refresh()
+        scan(open, ClassicMenuSnapshot(items: [items[0]], unresolved: [3], complete: false,
+                                       completeExceptForUnplacedItems: false))
+        precondition(rows.last == [1], "A different process timing out must not preserve a removed button")
+        // An empty usable group can still have a stable, fully observed list
+        // of handles. Only the unreadable controls in that list may survive.
+        @MainActor func checkMirror(_ snapshot: ClassicMenuSnapshot, expecting expected: [Int], _ reason: String) {
+            mirror.refresh()
+            scan(open, siblings)
+            mirror.refresh()
+            scan(open, snapshot)
+            guard buttons == expected, system.divider == nil else {
+                print("FAIL: \(reason), got \(buttons)")
+                exit(1)
+            }
+        }
+        var uncertain = ClassicMenuSnapshot(items: [], unresolved: [1], unreadable: [0],
+                                            confirmedOwners: [1], complete: false, completeExceptForUnplacedItems: false)
+        checkMirror(uncertain, expecting: [0], "A removed or hidden sibling must retire even if the other button timed out")
+        uncertain.unreadable = [0, 1]
+        checkMirror(uncertain, expecting: [0, 1], "An owner with two unreadable handles still retains both")
+        uncertain.unreadableIDs = [1: "changed"]
+        checkMirror(uncertain, expecting: [0], "A reused handle with a new identifier must retire")
+        uncertain.unreadable = []
+        checkMirror(uncertain, expecting: [], "Explicitly disabled controls must retire even with missing identifiers")
+        checkMirror(ClassicMenuSnapshot(items: [], confirmedOwners: [1], interrupted: true, complete: false,
+                                        completeExceptForUnplacedItems: false), expecting: [],
+                    "An interruption after a confirmed empty owner must not resurrect its controls")
+        checkMirror(ClassicMenuSnapshot(items: [], unanswered: [1]), expecting: [0, 1],
+                    "An unanswered owner cannot establish which handles disappeared")
+        checkMirror(ClassicMenuSnapshot(items: [], unresolved: [1], complete: false,
+                                        completeExceptForUnplacedItems: false), expecting: [0, 1],
+                    "Unverified child ownership must not be mistaken for an empty bar")
+        let firstSlow = ClassicMenuSnapshot(items: [sibling], unresolved: [1], unreadable: [0],
+                                            confirmedOwners: [1], complete: false, completeExceptForUnplacedItems: false)
+        checkMirror(firstSlow, expecting: [0, 1], "The first sibling must keep its place across a timeout")
         mirror.stop()
+        bar.start(pins: pins)
+        scan([left, sibling.frame, anchor], siblings)
+        bar.refresh()
+        scan([left, sibling.frame, line, anchor], firstSlow)
+        precondition(system.divider == nil && bar.placement == .incomplete && bar.foldedCount == 0,
+                     "A retained button cannot authorize the divider")
+        bar.stop()
         testCrowdedBar()
         testLifecycleChanges()
         print("Classic session checks passed with simulated status items and time.")

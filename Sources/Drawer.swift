@@ -474,8 +474,24 @@ final class Drawer {
         scroll.verticalScrollElasticity = .none
         scroll.horizontalScrollElasticity = .none
         let icons = NSView(frame: CGRect(x: 0, y: 0, width: max(0, itemWidth), height: 36))
+        // Different app bundles can share a display name and even the same
+        // icon. Give those controls distinct tooltips and accessible names.
+        var titles = entries.map { entry in
+            let value = entry.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            return value.isEmpty ? entry.item.bundleID : value
+        }
+        let optionsTitle = L("Tuckbar options", "Tuckbar 选项")
+        var counts = Dictionary(titles.map { (RowButton.fold($0), 1) }, uniquingKeysWith: +)
+        counts[RowButton.fold(optionsTitle), default: 0] += 1
+        // Shorter titles go first so expanded labels are also reserved.
+        for index in titles.indices.sorted(by: { titles[$0].utf8.count < titles[$1].utf8.count }) {
+            if counts[RowButton.fold(titles[index])] != 1 {
+                titles[index] += " · " + entries[index].item.bundleID
+                counts[RowButton.fold(titles[index]), default: 0] += 1
+            }
+        }
         for (index, entry) in entries.enumerated() {
-            let button = RowButton(image: entry.icon, title: entry.title, ordinal: entry.ordinal,
+            let button = RowButton(image: entry.icon, title: titles[index], ordinal: entry.ordinal,
                                    isApplicationIcon: entry.isApplicationIcon)
             owners.append(entry.item.bundleID)
             groupIndices[entry.item.bundleID, default: []].append(index)
@@ -509,7 +525,7 @@ final class Drawer {
         canvas.addSubview(divider)
         let settings = RowButton(image: NSImage(systemSymbolName: "slider.horizontal.3",
                                                accessibilityDescription: nil) ?? NSImage(),
-                                 title: L("Tuckbar options", "Tuckbar 选项"), options: true)
+                                 title: optionsTitle, options: true)
         settings.setFrameOrigin(NSPoint(x: size.width - 41, y: 5))
         settings.activate = { [weak settings] in
             if let settings, isCurrent() { options(settings) }

@@ -3,7 +3,10 @@
 # No executable is created, no app starts, and no Rosetta service is queried.
 set -euo pipefail
 unset CDPATH
-source "$(cd "$(dirname "$0")" && pwd -P)/Compatibility.sh"
+here=$(cd "$(dirname "$0")" && pwd -P)
+source "$here/Compatibility.sh"
+fixture_version=$(plutil -extract CFBundleShortVersionString raw "$here/../Resources/Info.plist")
+fixture_build=$(plutil -extract CFBundleVersion raw "$here/../Resources/Info.plist")
 work=$(mktemp -d "${TMPDIR:-/tmp}/tuckbar-policy.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
 bundle="$work/Test App.app"
@@ -15,8 +18,8 @@ plutil() {
     case "$2" in
         CFBundleIdentifier) echo local.tuckbar.MenuDrawer ;;
         CFBundleExecutable) echo Tuckbar ;;
-        CFBundleShortVersionString) echo 1.4.4 ;;
-        CFBundleVersion) echo 20 ;;
+        CFBundleShortVersionString) echo "$fixture_version" ;;
+        CFBundleVersion) echo "$fixture_build" ;;
         LSMinimumSystemVersion) echo 12.0 ;;
         *) fail 'Unknown plist field' ;;
     esac
@@ -45,7 +48,7 @@ rosetta_installed() {
 }
 run_diagnostic() {
     echo "run $1" >> "$work/log"
-    echo "Tuckbar 1.4.4 (20) arch=$1 macOS=$fixture_os mode=$reported_mode"
+    echo "Tuckbar $fixture_version ($fixture_build) arch=$1 macOS=$fixture_os mode=$reported_mode"
     if [[ $extra_line == yes ]]; then echo 'unexpected line'; fi
 }
 

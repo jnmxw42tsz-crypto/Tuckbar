@@ -9,7 +9,8 @@ struct LaunchBadgeState<Launch: Equatable> {
     static var weChat: String { "com.tencent.xinWeChat" }
     private(set) var owners = [String: pid_t]()
     private(set) var usesWeChatDock = false
-    private(set) var weChatLaunch: Launch?
+    private(set) var launches = [String: Launch]()
+    var weChatLaunch: Launch? { launches[Self.weChat] }
     private var confirmed: (pid: pid_t, launch: Launch)?
     private var dock = [String: String]()
     private var menu: String?
@@ -21,9 +22,13 @@ struct LaunchBadgeState<Launch: Equatable> {
     }
 
     mutating func watch(_ requested: [String: pid_t], weChatLaunch launch: Launch? = nil) {
+        watch(requested, launches: launch.map { [Self.weChat: $0] } ?? [:])
+    }
+
+    mutating func watch(_ requested: [String: pid_t], launches observed: [String: Launch]) {
         let current = requested.filter { BadgeTotal.eligible($0.key) && $0.value > 0 }
         let pid = current[Self.weChat]
-        let active = pid == nil ? nil : launch
+        let active = pid == nil ? nil : observed[Self.weChat]
         if owners[Self.weChat] != pid || weChatLaunch != active {
             menu = nil
             dock[Self.weChat] = nil
@@ -31,10 +36,13 @@ struct LaunchBadgeState<Launch: Equatable> {
             // exact launch had a confirmed Dock source, never its last value.
             usesWeChatDock = active != nil && confirmed?.pid == pid && confirmed?.launch == active
             if pid != nil && !usesWeChatDock { confirmed = nil }
-            weChatLaunch = active
         }
-        dock = dock.filter { current[$0.key] != nil && current[$0.key] == owners[$0.key] }
+        // A recycled PID can belong to a new instance of any messaging app.
+        dock = dock.filter {
+            current[$0.key] != nil && current[$0.key] == owners[$0.key] && launches[$0.key] == observed[$0.key]
+        }
         owners = current
+        launches = observed.filter { current[$0.key] != nil }
     }
 
     mutating func receiveDock(_ values: [String: String], from source: [String: pid_t]) {
@@ -56,16 +64,12 @@ struct LaunchBadgeState<Launch: Equatable> {
 }
 
 extension LaunchBadgeState where Launch == NSRunningApplication {
-    mutating func watchRunningApps(_ requested: [String: pid_t]) {
+    mutating func watchRunningApps(_ requested: [String: NSRunningApplication]) {
         if confirmed?.launch.isTerminated == true { confirmed = nil }
-        var verified = requested
-        let app = requested[Self.weChat].flatMap { NSRunningApplication(processIdentifier: $0) }
-        guard let app, !app.isTerminated, app.bundleIdentifier == Self.weChat else {
-            verified[Self.weChat] = nil
-            watch(verified)
-            return
+        let verified = requested.filter { id, app in
+            !app.isTerminated && app.bundleIdentifier == id
         }
-        watch(verified, weChatLaunch: app)
+        watch(verified.mapValues(\.processIdentifier), launches: verified)
     }
 }
 
@@ -123,12 +127,12 @@ final class DockBadges {
         return count.display
     }
 
-    func watch(_ owners: [String: pid_t]) {
+    func watch(_ owners: [String: pid_t], launches: [String: NSRunningApplication]) {
         stop()
         guard !owners.isEmpty else { return }
         let request = Progress(totalUnitCount: 1)
         ticket = request
-        sample(DockReader(), owners: owners, request: request, backoff: 2)
+        sample(DockReader(launches: launches), owners: owners, request: request, backoff: 2)
     }
 
     func stop() {
@@ -169,9 +173,12 @@ final class DockBadges {
 
 /// Confined to the serial worker. Cache only matched app tiles, never labels.
 private final class DockReader: @unchecked Sendable {
+    private let launches: [String: NSRunningApplication]
     private var tiles = [String: AXUIElement]()
     private var searchAfter: TimeInterval = 0
     private var dockPID: pid_t = 0
+
+    init(launches: [String: NSRunningApplication]) { self.launches = launches }
 
     func read(_ requested: [String: pid_t], request: Progress) -> [String: String]? {
         guard AXIsProcessTrusted(),
@@ -185,7 +192,8 @@ private final class DockReader: @unchecked Sendable {
         for (id, pid) in requested where BadgeTotal.eligible(id) {
             guard !request.isCancelled else { return nil }
             guard let app = NSRunningApplication(processIdentifier: pid), !app.isTerminated,
-                  app.bundleIdentifier == id, let url = app.bundleURL, url.isFileURL else { continue }
+                  app.isEqual(launches[id]), app.bundleIdentifier == id,
+                  let url = app.bundleURL, url.isFileURL else { continue }
             owners[url.standardizedFileURL.path] = id
         }
         guard !owners.isEmpty else { return nil }

@@ -95,6 +95,15 @@ enum BadgeStateTests {
         scoped.watch([:])
         scoped.watch(relaunched)
         check(!scoped.usesWeChatDock && scoped.values.isEmpty, "A PID alone cannot restore historical authority")
+        // PID reuse by one client cannot carry its number into another
+        // launch or disturb a second client's authority.
+        scoped.watch(relaunched, launches: [chat: 3, qq: 4])
+        scoped.receiveDock([chat: "3", qq: "8"], from: relaunched)
+        scoped.watch(relaunched, launches: [chat: 3, qq: 5])
+        check(scoped.usesWeChatDock && scoped.values == [chat: "3"], "A new QQ launch inherited an old number")
+        scoped.receiveDock([chat: "3", qq: "8"], from: relaunched)
+        scoped.watch(relaunched, launches: [chat: 4, qq: 5])
+        check(!scoped.usesWeChatDock && scoped.values == [qq: "8"], "A WeChat replacement affected QQ")
         print("Badge state passed \(checks) checks.")
     }
 }

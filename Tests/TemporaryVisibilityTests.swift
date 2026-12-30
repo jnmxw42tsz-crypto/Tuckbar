@@ -3,14 +3,46 @@
 // workspace and permission calls below stay inside this test process.
 @MainActor
 private final class NSWorkspace {
-    struct Application { let bundleIdentifier: String? }
+    struct Application {
+        let bundleIdentifier: String?
+        let isTerminated: Bool
+    }
     static let shared = NSWorkspace()
     var runningApplications: [Application] {
         reads += 1
-        return running.map { Application(bundleIdentifier: $0) }
+        return running.map { Application(bundleIdentifier: $0, isTerminated: terminated.contains($0)) }
     }
     var running: Set<String> = []
+    var terminated: Set<String> = []
     var reads = 0
+}
+
+// Workspace enumeration and the per-bundle lookup can briefly disagree.
+// Keep both lookups synthetic, including a PID reused by a different launch.
+@MainActor
+private struct NSRunningApplication {
+    static var matches: [Self] = []
+    static var current: Self?
+    static var queries: [String] = []
+    let bundleIdentifier: String?
+    let isTerminated: Bool
+    var processIdentifier: pid_t { 41 }
+    private let launch: UUID
+
+    init(_ id: String, terminated: Bool = false) {
+        launch = UUID()
+        bundleIdentifier = id
+        isTerminated = terminated
+    }
+    init?(processIdentifier: pid_t) {
+        guard let app = Self.current, app.processIdentifier == processIdentifier else { return nil }
+        self = app
+    }
+    func isEqual(_ other: Self) -> Bool { launch == other.launch }
+    static func runningApplications(withBundleIdentifier id: String) -> [Self] {
+        queries.append(id)
+        return matches
+    }
 }
 
 @MainActor
@@ -214,6 +246,62 @@ private enum TemporaryVisibilityTests {
         pendingQuit.reply()
         check(!filter.isFiltering && filter.hidden.isEmpty && filter.temporaryBundle == nil, "Explicit release")
         check(Host.active.isEmpty && Host.releases == 1, "No stale callback revives a filter after quit")
+        testOmittedOwner()
         print("Temporary visibility passed \(checks) checks.")
+    }
+
+    private static func testOmittedOwner() {
+        typealias Host = TBMenuVisibility
+        typealias App = NSRunningApplication
+        let workspace = NSWorkspace.shared
+        let filter = Visibility()
+        let id = "test.target", visible = "test.visible", peer = "test.peer"
+        let live = App(id)
+        var replies: [Bool] = []
+        func apply(_ ids: Set<String>) {
+            filter.apply(ids, keeping: MenuBarPins()) { replies.append($0) }
+        }
+        workspace.running = [id, visible]
+        App.matches = [live]
+        App.current = live
+        apply([id])
+        Host.last.reply()
+        let original = Host.last, releases = Host.releases
+        check(App.queries.isEmpty, "No probes for listed targets")
+        workspace.running.remove(id)
+        apply([id])
+        guard filter.hidden == [id], filter.isFiltering, Host.last === original,
+              replies == [true, true], Host.releases == releases else {
+            print("FAIL: identical request released a verified live owner on a workspace omission")
+            exit(1)
+        }
+        check(App.queries == [id], "Probe only missing requested bundle identifiers")
+        check(Visibility.runningTargets([id]) == [id], "Change detection agrees with the active filter")
+        workspace.running.insert(peer)
+        apply([id, peer])
+        check(Host.last.allowed.contains(visible) && !Host.last.allowed.contains(id), "Retain a live omitted member")
+        Host.last.reply()
+        check(filter.hidden == [id, peer] && Host.releases == releases, "Replace the filter without a gap")
+        App.queries.removeAll()
+        apply([])
+        check(!filter.isFiltering && App.queries.isEmpty, "An explicit release never probes or retains an owner")
+
+        let dead = App(id, terminated: true), other = App("test.other")
+        let writes = Host.requests.count
+        for (found, current) in [(dead, dead), (other, other), (live, App(id)), (live, other), (live, nil)] {
+            App.matches = [found]
+            App.current = current
+            apply([id])
+            check(!filter.isFiltering && Host.requests.count == writes, "Reject stale, reused or mismatched owners")
+            check(Visibility.runningTargets([id]).isEmpty, "Change detection rejects the same stale owner")
+        }
+        workspace.running.insert(id)
+        apply([id])
+        Host.last.reply()
+        check(filter.isFiltering, "A fresh listed owner can be hidden")
+        workspace.terminated = [id]
+        App.matches = []
+        apply([id])
+        check(!filter.isFiltering && Host.active.isEmpty, "A confirmed exit releases the last claim")
     }
 }

@@ -6,11 +6,13 @@ import ImageIO
 typealias AXUIElement = Int
 final class NSRunningApplication: NSObject {
     static var generation = 1
+    static var missing: pid_t?
     let processIdentifier: pid_t
     let bundleIdentifier: String?
     private let launch = generation
     var isTerminated: Bool { launch != Self.generation }
     init?(processIdentifier pid: pid_t) {
+        guard pid != Self.missing else { return nil }
         processIdentifier = pid
         bundleIdentifier = pid == 1 ? "com.openai.chat" : "com.tencent.xinWeChat"
     }
@@ -76,6 +78,7 @@ private extension LiveArtworkCenter {
     var isIdle: Bool { frames.isEmpty && ticket == nil && next == nil && expiry == nil }
     var isInactive: Bool { isIdle && entries.isEmpty }
     var hasNoHistory: Bool { badgeHistory.isEmpty }
+    func sampleAgain() { next?.perform() }
 }
 
 @main @MainActor
@@ -130,6 +133,18 @@ enum LiveArtworkTests {
                 check(drawer.shown.isEmpty, "Clear lost")
                 show([a])
                 check(drawer.shown.isEmpty, "Reopening revived old \(dot)")
+                // PID lookup fails once on open. Restore it before the next
+                // sample without changing the watched button or its launch.
+                let reads = ArtworkReader.reads
+                NSRunningApplication.missing = pid
+                show([a])
+                check(drawer.shown.isEmpty && reads == ArtworkReader.reads, "Unverified owner was read")
+                NSRunningApplication.missing = nil
+                center.sampleAgain()
+                check(ArtworkReader.reads == reads + 1, "One missed PID lookup disabled live reads for the open row")
+                check(drawer.shown.isEmpty && !center.hasNoHistory, "Transient lookup erased a dot clear")
+                show([a])
+                check(drawer.shown.isEmpty, "Reopening after a missed PID lookup revived the old dot")
                 show([b, a])
                 check(drawer.shown[0]?.mark == mark && drawer.shown[1] == nil,
                       "Reordering transferred a stale \(dot) to its sibling")

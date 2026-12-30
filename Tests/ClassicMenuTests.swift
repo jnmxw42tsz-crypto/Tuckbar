@@ -6,6 +6,8 @@ import Foundation
 /// permission, inspects other applications, or sends an action.
 private struct ClassicFixture: DirectPressTarget, Equatable {
     let handle: Int
+    var button: Int { handle }
+    var knownButtons = Set<Int>()
     var pid: pid_t = 17
     var bundleID = "example.status"
     var identifier = "primary"
@@ -82,9 +84,11 @@ enum ClassicMenuTests {
 
     private static func checkSupplementaryButtons(_ check: (Bool, String) -> Void) {
         let visible = NSNumber(value: false), hidden = NSNumber(value: true)
-        func read(_ handles: [Int]?, second: AnyObject? = nil, partial: Bool = false) -> [Int]? {
+        func read(_ handles: [Int]?, second: AnyObject? = nil, partial: Bool = false,
+                  confirming: [Int]? = nil, timeout: Bool = false) -> [Int]? {
             let children = handles?.map { NSNumber(value: $0) }
             return MenuItems.supplementaryButtons(in: children, allowingPartial: partial,
+                                                  confirming: { timeout ? nil : (confirming ?? handles)?.map { NSNumber(value: $0) } },
                                                   owned: { $0 as? Int }) { index in
                 guard let flag = index == 1 ? visible : second else { return nil }
                 return [kAXMenuBarItemRole as NSString, "AXMenuExtra" as NSString, "tray" as NSString, flag]
@@ -97,7 +101,33 @@ enum ClassicMenuTests {
         check(read([2], second: hidden) == nil && read([1, 2], second: hidden) == nil,
               "A hidden extra cannot prove a previous group has shrunk")
         check(read([1, 2], second: hidden, partial: true) == [1], "Discovery can skip a deliberately hidden extra")
+        // A changing slot can carry an individual AX error even when
+        // the other fields and a sibling are available. No partial batch
+        // may authorize a bundle-wide hide during launch.
+        func discovered(role: AnyObject, subrole: AnyObject, foreign: Bool = false) -> [Int]? {
+            let children = [1, 2].map { NSNumber(value: $0) }
+            return MenuItems.supplementaryButtons(in: children, allowingPartial: true, confirming: { children },
+                                           owned: { child in
+                guard let handle = child as? Int, !foreign || handle != 2 else { return nil }
+                return handle
+            }, fields: { handle in
+                [handle == 1 ? kAXMenuBarItemRole as NSString : role,
+                 handle == 1 ? "AXMenuExtra" as NSString : subrole, "tray" as NSString, visible]
+            })?.map { $0.button }
+        }
+        let item = kAXMenuBarItemRole as NSString, extra = "AXMenuExtra" as NSString
+        var interrupted = AXError.cannotComplete
+        let error = AXValueCreate(.axError, &interrupted)!
+        check(discovered(role: item, subrole: error) == nil, "An unreadable sibling subrole cannot authorize hiding")
+        check(discovered(role: item, subrole: extra, foreign: true) == nil, "A foreign child invalidates the batch")
+        check(read([1, 1], partial: true) == nil, "Do not interpret duplicated handles as one button during launch")
+        check(discovered(role: item, subrole: extra) == [1, 2], "Both buttons arrive together after the scan settles")
         for partial in [false, true] {
+            check(read([1], partial: partial, confirming: [1, 2]) == nil, "A new sibling cancels the batch")
+            check(read([1, 2], second: visible, partial: partial, confirming: [2, 1]) == nil,
+                  "Do not publish a mixture of two different button orders")
+            check(read([], partial: partial, confirming: [1]) == nil && read([], partial: partial, timeout: true) == nil,
+                  "An empty list must remain empty to establish absence")
             check(read([1, 2], second: NSNull(), partial: partial) == [1, 2], "The hidden flag is optional")
             for var error in [AXError.attributeUnsupported, .noValue, .cannotComplete, .invalidUIElement] {
                 let flag = AXValueCreate(.axError, &error)!
@@ -192,6 +222,17 @@ enum ClassicMenuTests {
         check(usable("example.app"), "Missing optional hidden and enabled fields")
         check(!usable("example.app", hidden: true), "A deliberately hidden item is not actionable")
         check(!usable("example.app", enabled: false), "A disabled button cannot be grouped")
+        // Even a partial read can conclusively rule out a known handle.
+        func mayKeep(_ role: String? = nil, subrole: String? = nil,
+                     hidden: Bool? = nil, enabled: Bool? = nil) -> Bool {
+            ClassicMenu.mayKeep(id: "example.app", role: role, subrole: subrole, hidden: hidden, enabled: enabled)
+        }
+        check(mayKeep() && !ClassicMenu.accepts(role: nil, subrole: nil),
+              "A role timeout may preserve an existing handle but cannot establish a new one")
+        check(!mayKeep(kAXWindowRole) && !mayKeep(subrole: "AXCloseButton"),
+              "An incompatible role or subrole vetoes a simultaneous identifier timeout")
+        check(!mayKeep(hidden: true) && !mayKeep(enabled: false),
+              "An unavailable field cannot override a hidden or disabled control")
         for id in ["", "com.apple.controlcenter", "com.apple.systemuiserver", "com.bjango.istatmenus.status",
                    "com.surteesstudios.Bartender", "local.tuckbar.menudrawer"] {
             check(!usable(id), "Protected owners must never be targeted")
@@ -201,6 +242,7 @@ enum ClassicMenuTests {
         snapshot.rootUnavailable(pid: 30, id: "example.app", error: .attributeUnsupported)
         check(snapshot.complete && snapshot.unanswered.isEmpty, "Ordinary applications may have no extras")
         snapshot.rootUnavailable(pid: 913, id: "example.app", error: .cannotComplete)
+        check(snapshot.confirmedOwners == [23, 30], "Only explicit absence survives a later interruption")
         check(snapshot.unanswered == [913], "An unknown owner timeout is available for a window cross-check")
         check(snapshot.complete, "An unresponsive app without evidence of extras is separate")
         snapshot.block(pid: 17, frame: frame)
@@ -255,6 +297,15 @@ enum ClassicMenuTests {
         check(match([fresh, original]) == original, "An exact handle distinguishes duplicate identifiers")
         check(match([original, original]) == nil, "Repeated handles are not unique")
         check(match([fresh, other]) == fresh, "Replace only by a unique stable identifier")
+        var multi = original
+        multi.knownButtons = [original.handle, other.handle]
+        let renamed = ClassicFixture(handle: other.handle, identifier: original.identifier)
+        check(ClassicMenu.match(multi, in: [renamed], canReplace: true) == nil,
+              "A surviving sibling that inherited a missing handle's identifier is ambiguous")
+        check(ClassicMenu.match(multi, in: [fresh, other], canReplace: true) == fresh,
+              "A genuinely new handle may still replace a uniquely identified button")
+        check(ClassicMenu.match(multi, in: [renamed, original], canReplace: true) == original,
+              "An exact handle still works even after a sibling takes its identifier")
         check(match([fresh], allowReplacement: false) == nil, "An incomplete owner cannot authorize replacement")
         check(match([fresh, ClassicFixture(handle: 4)]) == nil, "Ambiguous identifier")
         check(match([fresh, ClassicFixture(handle: fresh.handle, identifier: "other")]) == nil,
@@ -276,6 +327,19 @@ enum ClassicMenuTests {
         check(ClassicMenu.action(secondary: true, names: [press]) == nil, "No silent left-click fallback")
         check(ClassicMenu.action(secondary: false, names: []) == nil, "Do not click a noninteractive extra")
         check(ClassicMenu.action(secondary: false, names: nil) == press, "Absent action list permits one attempt")
+        func reading(_ status: AXError, _ names: [String]? = nil) -> ClassicMenu.ActionRead {
+            ClassicMenu.actionRead(secondary: false, status: status, names: names)
+        }
+        check(reading(.cannotComplete, [press]) == .unreadable && reading(.success) == .unreadable,
+              "Failed or truncated action lists cannot authorize a press or prove removal")
+        check(reading(.success, []) == .unsupported && reading(.success, ["AXRaise"]) == .unsupported,
+              "A complete list that omits both supported actions rules out a button")
+        check(reading(.invalidUIElement) == .unsupported && reading(.actionUnsupported) == .unsupported,
+              "An invalid handle or explicit refusal cannot preserve a usable button")
+        check(reading(.success, [show]) == .request(show) && reading(.attributeUnsupported) == .request(press),
+              "Keep the show-only fallback and the one-shot path for apps without action-list support")
+        check(ClassicMenu.actionRead(secondary: true, status: .success, names: [press]) == .unsupported,
+              "An unavailable secondary action must not become a primary press")
         print("Classic menu passed \(checks) checks.")
     }
 }

@@ -175,13 +175,19 @@ final class IconOrganizer: NSObject, NSTableViewDataSource, NSTableViewDelegate,
         // Return or Down may reach the delegate before the field's final
         // search action. Resolve the command against the current text.
         filterChanged()
-        // Select a result without changing its placement. Prefer a movable
-        // match even when the first column contains only locked items.
-        let columns = [bar, drawer]
-        let movable = { (entry: Entry) in self.movableIDs.contains(entry.id) }
-        if let column = columns.first(where: { $0.rows.contains(where: movable) }) ??
-            columns.first(where: { !$0.rows.isEmpty }) {
-            let index = column.rows.firstIndex(where: movable) ?? 0
+        // An exact ID in the second column beats a similarly named helper
+        // in the first. Don't redirect an exact locked match to another app.
+        let query = search.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        func first(_ matches: (Entry) -> Bool) -> (Column, Int)? {
+            for column in [bar, drawer] {
+                if let index = column.rows.firstIndex(where: matches) { return (column, index) }
+            }
+            return nil
+        }
+        if let (column, index) = first({ $0.id == query }) ??
+            first({ $0.id.caseInsensitiveCompare(query) == .orderedSame }) ??
+            first({ $0.name.localizedCaseInsensitiveCompare(query) == .orderedSame }) ??
+            first({ movableIDs.contains($0.id) }) ?? first({ _ in true }) {
             window.makeFirstResponder(column.table)
             column.table.selectRowIndexes([index], byExtendingSelection: false)
             column.table.scrollRowToVisible(index)
@@ -245,13 +251,25 @@ final class IconOrganizer: NSObject, NSTableViewDataSource, NSTableViewDelegate,
         return nil
     }
 
+    // The move button and a press on its row share one lifetime. A locked
+    // entry never registers its token, even if it becomes movable later.
+    private func moveToken(for entry: Entry) -> UUID {
+        let token = buttonTokens[entry.id] ?? UUID()
+        if movableIDs.contains(entry.id) { buttonTokens[entry.id] = token }
+        return token
+    }
+
     // AppKit's row index may now belong to a different app. Require the
     // same movable entry on both clicks and ignore later clicks in a burst.
     private func click(in column: Column, row: Int, count: Int) {
         let previous = firstClick
         firstClick = nil
-        guard column.rows.indices.contains(row) else { return }
+        guard column.rows.indices.contains(row) else {
+            column.table.pressedToken = UUID()
+            return
+        }
         let entry = column.rows[row]
+        column.table.pressedToken = moveToken(for: entry)
         guard movableIDs.contains(entry.id) else { return }
         if count == 1 { firstClick = entry }
         if count == 2, previous?.id == entry.id, previous?.inDrawer == column.drawer {
@@ -279,9 +297,8 @@ final class IconOrganizer: NSObject, NSTableViewDataSource, NSTableViewDelegate,
         let cell = tableView.makeView(withIdentifier: reuse, owner: self) as? Cell ?? Cell()
         cell.identifier = reuse
         let movable = movableIDs.contains(entry.id)
-        let token = buttonTokens[entry.id] ?? UUID()
-        if movable { buttonTokens[entry.id] = token }
-        cell.show(entry, movable: movable) { [weak self] in
+        let token = moveToken(for: entry)
+        cell.show(entry, movable: movable, token: token) { [weak self] in
             guard let self, self.buttonTokens[entry.id] == token else { return }
             self.requestMove(entry.id, toDrawer: !entry.inDrawer)
         }
@@ -293,6 +310,9 @@ final class IconOrganizer: NSObject, NSTableViewDataSource, NSTableViewDelegate,
         guard let column = column(for: tableView), column.rows.indices.contains(row) else { return nil }
         let entry = column.rows[row]
         guard movableIDs.contains(entry.id) else { return nil }
+        // A refresh between mouse-down and drag start can put a different
+        // app at this row. Accept only the original, still-movable entry.
+        if let pressed = column.table.pressedToken, buttonTokens[entry.id] != pressed { return nil }
         let transaction = Drag(entry: entry)
         let item = NSPasteboardItem()
         guard item.setString(transaction.token, forType: Self.pasteboardType) else { return nil }
@@ -379,11 +399,13 @@ private final class OrganizerWindow: NSWindow {
 @MainActor
 private final class OrganizerTable: NSTableView {
     var onClick: ((Int, Int) -> Void)?
+    var pressedToken: UUID?
     var onMove: (() -> Bool)?
     var onDragExit: (() -> Void)?
     var drawer = false
 
     override func mouseDown(with event: NSEvent) {
+        defer { pressedToken = nil }
         let modified = !event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty
         let index = row(at: convert(event.locationInWindow, from: nil))
         onClick?(index, modified ? 0 : event.clickCount)
@@ -514,7 +536,8 @@ private final class Cell: NSTableCellView {
     private let icon = NSImageView()
     private let name = NSTextField(labelWithString: "")
     private let note = NSTextField(labelWithString: "")
-    private let button = MoveButton()
+    private var button = MoveButton()
+    private var buttonToken: UUID?
     private var onMove: (() -> Void)?
 
     init() {
@@ -524,23 +547,35 @@ private final class Cell: NSTableCellView {
         name.font = .systemFont(ofSize: 13, weight: .medium)
         note.font = .systemFont(ofSize: 11)
         note.textColor = .secondaryLabelColor
-        button.bezelStyle = .regularSquare
-        button.isBordered = false
-        button.imagePosition = .imageOnly
-        (button.cell as? NSButtonCell)?.imageDimsWhenDisabled = false
-        button.target = self
-        button.action = #selector(press)
         for label in [name, note] {
             label.lineBreakMode = .byTruncatingTail
             label.maximumNumberOfLines = 1
         }
         name.lineBreakMode = .byTruncatingMiddle
-        for view in [icon, name, note, button] { addSubview(view) }
+        for view in [icon, name, note] { addSubview(view) }
     }
 
     required init?(coder: NSCoder) { nil }
 
-    func show(_ entry: IconOrganizer.Entry, movable: Bool, move: @escaping () -> Void) {
+    func show(_ entry: IconOrganizer.Entry, movable: Bool, token: UUID, move: @escaping () -> Void) {
+        // A reload may recycle the cell while its old control is tracking
+        // a press. Never attach a new app's action to that same control.
+        if buttonToken != token {
+            if buttonToken != nil {
+                button.action = nil
+                button.isEnabled = false
+                button.removeFromSuperview()
+                button = MoveButton()
+            }
+            buttonToken = token
+            button.bezelStyle = .regularSquare
+            button.isBordered = false
+            button.imagePosition = .imageOnly
+            (button.cell as? NSButtonCell)?.imageDimsWhenDisabled = false
+            button.target = self
+            button.action = #selector(press(_:))
+            addSubview(button)
+        }
         let action = entry.inDrawer
             ? L("Remove \(entry.name) from the second row", "从第二排移除\(entry.name)")
             : L("Add \(entry.name) to the second row", "将\(entry.name)添加到第二排")
@@ -561,7 +596,9 @@ private final class Cell: NSTableCellView {
         needsLayout = true
     }
 
-    @objc private func press() { onMove?() }
+    @objc private func press(_ sender: NSButton) {
+        if sender === button { onMove?() }
+    }
 
     override func layout() {
         super.layout()

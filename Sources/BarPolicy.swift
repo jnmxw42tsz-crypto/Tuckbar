@@ -59,7 +59,10 @@ struct MenuBarPins {
     func filter(requested: Set<String>, running: Set<String>, ownID: String)
         -> (hidden: Set<String>, allowed: Set<String>) {
         let hidden = requested.intersection(running).filter {
-            !$0.hasPrefix("com.apple.") && !keepsVisible($0) && $0 != ownID
+            // Only the controller's explicit Bartender divider exception
+            // may bypass the same exclusions used by discovery and pins.
+            (Self.canPin($0) || $0 == "com.surteesstudios.Bartender") &&
+                !keepsVisible($0) && $0.caseInsensitiveCompare(ownID) != .orderedSame
         }
         var allowed = running.subtracting(hidden)
         allowed.formUnion(identifiers)

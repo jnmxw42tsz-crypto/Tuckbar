@@ -83,10 +83,10 @@ enum ArtworkMark: Equatable {
             let text = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             // A title or a number on the parent button is not evidence that
             // its image contains a badge. Require an explicit image label.
-            guard let prefix = ["badge ", "badge: ", "角标 ", "角标："].first(where: text.hasPrefix) else {
+            guard let prefix = ["badge ", "badge:", "badge：", "角标 ", "角标:", "角标："].first(where: text.hasPrefix) else {
                 continue
             }
-            let value = String(text.dropFirst(prefix.count))
+            let value = text.dropFirst(prefix.count).trimmingCharacters(in: .whitespaces)
             // Even an unsupported stamp can contradict a second field or
             // expose a number as plain artwork after the Dock badge clears.
             let folded = value.folding(options: .widthInsensitive, locale: nil)
@@ -137,10 +137,11 @@ struct StatusBitmap {
         bitmap.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
         var dark = true, light = true, clear = false, visible = false, grayscale = true
         var minX = w, maxX = -1, minY = h, maxY = -1, ink = 0, spot = 0, otherColor = 0
+        var darkestInk = 255, lightestInk = 0
         var weight = 0, weightedX = 0, weightedY = 0, leastAlpha = 255, peakAlpha = 0
         let chat = owner == "com.openai.codex" || owner == "com.openai.chat"
         let weChat = owner == "com.tencent.xinWeChat"
-        func isSpot(at offset: Int) -> Bool {
+        func isSpot(at offset: Int, fadedEdge: Bool = false) -> Bool {
             let alpha = Int(data[offset + 3])
             guard alpha >= 96 else { return false }
             // The bitmap stores premultiplied RGB. Compare the original
@@ -150,9 +151,10 @@ struct StatusBitmap {
             let b = (Int(data[offset + 2]) * 255 + alpha / 2) / alpha
             // ChatGPT can use a cyan-blue disk beside the glyph. Require
             // the near-equal green and blue channels for that variant.
-            let cyanBlue = abs(b - g) <= 12 && min(b, g) - r >= 86
-            return (chat && ((b - max(r, g) > 55 && r - g <= 20) || cyanBlue)) ||
-                (weChat && r - max(g, b) > 55 && abs(g - b) <= max(30, r / 4))
+            let contrast = fadedEdge ? 24 : 56
+            let cyanBlue = abs(b - g) <= 12 && min(b, g) - r >= (fadedEdge ? 24 : 86)
+            return (chat && ((b - max(r, g) >= contrast && r - g <= 20) || cyanBlue)) ||
+                (weChat && r - max(g, b) >= contrast && abs(g - b) <= max(30, r / 4))
         }
         for offset in stride(from: 0, to: w * h * 4, by: 4) {
             let a = Int(data[offset + 3])
@@ -167,7 +169,12 @@ struct StatusBitmap {
             if a < 96 { continue }
             visible = true
             guard chat || weChat else { continue }
-            if (max(r, g, b) - min(r, g, b)) * 255 < 24 * a { ink += 1; continue }
+            if (max(r, g, b) - min(r, g, b)) * 255 < 24 * a {
+                ink += 1
+                darkestInk = min(darkestInk, r)
+                lightestInk = max(lightestInk, r)
+                continue
+            }
             if isSpot(at: offset) {
                 let x = (offset / 4) % w, y = (offset / 4) / w
                 minX = min(minX, x); minY = min(minY, y)
@@ -185,7 +192,9 @@ struct StatusBitmap {
         guard visible else { return nil }
         self.pixels = image
         self.template = clear && (dark || light)
-        self.neutralGlyph = clear && grayscale
+        // Opaque grayscale artwork also needs the app's explicit color dot.
+        // Only transparent black or white glyphs should use template tinting.
+        self.neutralGlyph = grayscale
         // Describe an existing small round area against an otherwise neutral
         // glyph. This classification never paints pixels or invents a count.
         let dx = maxX - minX + 1, dy = maxY - minY + 1
@@ -200,17 +209,26 @@ struct StatusBitmap {
             // A filled disk has no gaps closer to its center than its rim.
             // Compare both axes together to reject crosses and hollow marks.
             var outer = 0.0, gap = Double.infinity
+            var unrelated = otherColor
             for y in minY...maxY {
                 for x in minX...maxX {
                     let u = Double(x) - cx, v = Double(y) - cy
                     let distance = u * u + v * v
-                    if isSpot(at: (y * w + x) * 4) {
+                    let offset = (y * w + x) * 4
+                    if isSpot(at: offset) {
                         outer = max(outer, distance)
                     } else {
                         gap = min(gap, distance)
+                        // On an opaque background, a soft rim can blend into
+                        // pale pixels of the same hue. Ignore them only inside
+                        // the disk bounds. They never contribute to its shape.
+                        if !clear, data[offset + 3] == 255, isSpot(at: offset, fadedEdge: true) {
+                            unrelated -= 1
+                        }
                     }
                 }
             }
+            guard unrelated <= 2 else { return false }
             if !soft && (spot * 100 < area * 60 || spot * 100 > area * 90) {
                 // Require exact symmetry and radial separation for sparse
                 // or nearly solid masks. Include the first outside row in
@@ -224,13 +242,17 @@ struct StatusBitmap {
             let offGrid = (2 * weightedX) % weight != 0 || (2 * weightedY) % weight != 0
             return soft || offGrid ? outer.squareRoot() <= gap.squareRoot() + 0.125 : outer < gap
         }
-        let candidate = clear && ink > spot && otherColor <= 2 && spot >= 4 && minX * 2 >= w &&
+        let candidate = ink > spot && (!clear || otherColor <= 2) && spot >= 4 && minX * 2 >= w &&
             abs(dx - dy) <= max(1, dy / 4) && max(dx, dy) * 2 <= h && (minY + maxY) * 2 <= h * 3
-        coloredDot = candidate && filledSpot() ? (chat ? .blueDot : .redDot) : nil
-        // A tiny opaque disk can rasterize to a solid block. Only a
-        // matching label can confirm one, but an explicit clear still wins.
-        dotCandidate = coloredDot != nil ||
-            (candidate && min(dx, dy) >= 3 && max(dx, dy) <= 4 && spot == dx * dy)
+        // A clear can contradict a disk on an opaque glyph. Require distinct
+        // neutral tones there so a flat background alone cannot pass as ink.
+        // Only a transparent image can establish a dot without a label.
+        let disk = candidate && (clear || lightestInk - darkestInk >= 24) && filledSpot()
+        coloredDot = clear && disk ? (chat ? .blueDot : .redDot) : nil
+        // A tiny disk can rasterize to a solid block. Keep this weaker
+        // shape restricted to transparent artwork with an explicit label.
+        dotCandidate = disk ||
+            (clear && candidate && min(dx, dy) >= 3 && max(dx, dy) <= 4 && spot == dx * dy)
         if BadgeTotal.eligible(owner) || dotCandidate {
             // A different encoding of the same pixels is not a redraw.
             var hasher = Hasher()
@@ -312,14 +334,15 @@ struct ArtworkFrame {
         bitmap = decoded
         // A filled disk contains no digits. A newer positive count must
         // replace it even if the image label has not caught up yet.
+        let dot = decoded.coloredDot ?? (decoded.dotCandidate ? label : nil)
         let embedded = ArtworkMark.embedded(in: imageLabels, owner: owner)
         // A disputed number must not slip through as unmarked artwork when
         // the Dock count clears. A verified solid dot has no number to hide.
-        guard !embedded.conflict || decoded.coloredDot != nil else {
+        guard !embedded.conflict || dot != nil else {
             if let fingerprint = decoded.badgeFingerprint { disputedPixels(.number(fingerprint)) }
             return nil
         }
-        mark = decoded.coloredDot ?? embedded.mark ?? label
+        mark = dot ?? embedded.mark ?? label
     }
 
     @MainActor func presentation() -> StatusArtwork {

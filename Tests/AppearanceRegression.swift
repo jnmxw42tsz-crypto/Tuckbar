@@ -52,10 +52,24 @@ final class Drawer {
     func statusImageWidthChanged(by delta: CGFloat) { widthChanges.append(delta) }
 }
 
+struct NSRunningApplication: Equatable {
+    let processIdentifier: pid_t
+    let bundleIdentifier: String
+    let generation: Int
+    static var ended: Int?
+    var isTerminated: Bool { generation == Self.ended }
+}
+
 struct MenuItemRef {
     let bundleID: String
     let pid: pid_t
     let identifier: String
+    var generation = 1
+    struct Origin { let application: NSRunningApplication }
+    var classic: Origin? { nil }
+    var originalOwner: NSRunningApplication? {
+        NSRunningApplication(processIdentifier: pid, bundleIdentifier: bundleID, generation: generation)
+    }
     func sameElement(as other: Self) -> Bool { pid == other.pid && identifier == other.identifier }
 }
 
@@ -67,19 +81,27 @@ func L(_ english: String, _ chinese: String) -> String { english }
 
 struct BadgeState {
     static let weChat = "com.tencent.xinWeChat"
-    let weChatLaunch: Int? = nil
+    var weChatLaunch: NSRunningApplication? { launches[Self.weChat] }
     let usesWeChatDock = false
     var owners = [String: pid_t]()
     var values = [String: String]()
-    mutating func watchRunningApps(_ requested: [String: pid_t]) {
-        owners = requested
-        values = values.filter { owners[$0.key] != nil }
+    var launches = [String: NSRunningApplication]()
+    mutating func watchRunningApps(_ requested: [String: NSRunningApplication]) {
+        values = values.filter { requested[$0.key] != nil && launches[$0.key] == requested[$0.key] }
+        launches = requested
+        owners = requested.mapValues(\.processIdentifier)
     }
     mutating func receiveDock(_ counts: [String: String], from source: [String: pid_t]) {
         precondition(source == owners)
+        // A menu-only WeChat count survives a Dock update for a different app.
+        let menu = values[Self.weChat]
         values = counts
+        if counts[Self.weChat] == nil { values[Self.weChat] = menu }
     }
-    func receiveMenu(_ value: String?, from pid: pid_t) { preconditionFailure() }
+    mutating func receiveMenu(_ value: String?, from pid: pid_t) {
+        precondition(owners[Self.weChat] == pid)
+        values[Self.weChat] = value
+    }
 }
 
 @MainActor
@@ -88,18 +110,27 @@ final class DockBadges {
     private let send: ([String: String], [String: pid_t]) -> Void
     private var owners = [String: pid_t]()
     init(onChange: @escaping ([String: String], [String: pid_t]) -> Void) { send = onChange }
-    func watch(_ owners: [String: pid_t]) { self.owners = owners; Self.source = self }
+    private(set) var watches = 0
+    func watch(_ owners: [String: pid_t], launches: [String: NSRunningApplication]) {
+        precondition(owners == launches.mapValues(\.processIdentifier))
+        watches += 1
+        self.owners = owners
+        Self.source = self
+    }
     func stop() { Self.source = nil }
     func publish(_ values: [String: String]) { send(values, owners) }
 }
 
 enum MenuItems {
-    static func weChatBadge(_ item: MenuItemRef) -> String? { preconditionFailure() }
+    static func weChatBadge(_ item: MenuItemRef) -> String? { "7" }
 }
 
+@MainActor
 enum MenuAccess {
+    static var reply: (() -> Void)?
     static func read<T>(_ operation: @escaping () -> T, then completion: @escaping @MainActor (T) -> Void) {
-        preconditionFailure("Unexpected menu read")
+        let result = operation()
+        reply = { completion(result) }
     }
 }
 
@@ -190,11 +221,79 @@ enum AppearanceRegression {
         await drain()
         check(next.image?.badge == "5" && next.writes == 4 && drawer.widthChanges == widthChanges,
               "Restoring an unchanged count must not shift the tray exclusion region")
+        // A replacement can have the same PID, identifier and number as
+        // the old process. Its first valid reading must still be independent.
+        source.publish([first: "2", second: "5"])
+        let before = source.watches
+        center.watch([MenuItemRef(bundleID: first, pid: 1, identifier: "Alpha"),
+                      MenuItemRef(bundleID: second, pid: 2, identifier: "Beta", generation: 2)])
+        check(source.watches == before + 1, "Recycled PID kept polling the old launch")
+        check(center.values == [first: "2"] && drawer.values == center.values,
+              "The new launch inherited a stale count from a recycled PID")
+        source.publish([first: "2", second: "5"])
+        check(center.values == [first: "2", second: "5"], "The replacement cannot publish its own count")
+        // A process may quit between a successful read and delivery to the main queue.
+        NSRunningApplication.ended = 2
+        source.publish([first: "2", second: "9"])
+        let lateDock = center.values
+        center.watch([MenuItemRef(bundleID: BadgeState.weChat, pid: 3, identifier: "Chat", generation: 3)])
+        guard let reply = MenuAccess.reply else { preconditionFailure("Missing simulated WeChat read") }
+        NSRunningApplication.ended = 3
+        reply()
+        MenuAccess.reply = nil
+        check(lateDock == [first: "2"] && center.values.isEmpty,
+              "Exited owners published delayed counts: Dock \(lateDock[second] ?? "-"), WeChat \(center.values[BadgeState.weChat] ?? "-")")
+        // One source can publish while a cached value from the other
+        // source still refers to a launch that has just ended.
+        for ended in [4, 5] {
+            center.stop()
+            NSRunningApplication.ended = nil
+            center.watch([MenuItemRef(bundleID: BadgeState.weChat, pid: 3, identifier: "Chat", generation: 4),
+                          MenuItemRef(bundleID: second, pid: 2, identifier: "Beta", generation: 5)])
+            guard let menu = MenuAccess.reply else { preconditionFailure("Missing mixed-source read") }
+            MenuAccess.reply = nil
+            if ended == 4 {
+                menu()
+                check(center.values == [BadgeState.weChat: "7"], "Missing initial menu count")
+                NSRunningApplication.ended = ended
+                source.publish([second: "2"])
+            } else {
+                source.publish([second: "2"])
+                check(center.values == [second: "2"], "Missing initial Dock count")
+                NSRunningApplication.ended = ended
+                menu()
+            }
+            let live = ended == 4 ? [second: "2"] : [BadgeState.weChat: "7"]
+            let detail = ended == 4 ? "Beta · 2 unread" : "Chat · 7 unread"
+            check(center.values == live && drawer.values == live && next.image?.badge == live.values.first &&
+                  next.label == "Tuckbar · \(detail)" && next.toolTip == next.label,
+                  "Generation \(ended) survived the other source's update: \(center.values)")
+        }
+        // An appearance event or a replacement button can redraw before
+        // the next menu or Dock reading arrives.
+        var staleRedraws = [String]()
+        for trigger in ["restore", "contrast"] {
+            center.stop()
+            NSRunningApplication.ended = nil
+            center.watch([MenuItemRef(bundleID: second, pid: 2, identifier: "Beta", generation: 6)])
+            source.publish([second: "2"])
+            await drain()
+            check(next.image?.badge == "2", "Expected a badge before \(trigger)")
+            NSRunningApplication.ended = 6
+            if trigger == "restore" { center.restoreButton() }
+            else { next.effectiveAppearance = NSAppearance(named: .aqua)! }
+            await drain()
+            if !center.values.isEmpty || !drawer.values.isEmpty || next.image?.badge != nil ||
+                next.label != "Tuckbar" || next.toolTip != "Tuckbar · Click for hidden items" {
+                staleRedraws.append(trigger)
+            }
+        }
+        check(staleRedraws.isEmpty, "Redrew an exited owner during \(staleRedraws)")
         center.stop()
         await drain()
         check(center.values.isEmpty && drawer.values.isEmpty && next.label == "Tuckbar" &&
               next.image?.badge == nil && status.length == NSStatusItem.squareLength,
               "Clear after reattachment failed")
-        print("Badge appearance passed. Both contrasts, button replacement, image loss, clearing and restart.")
+        print("Badge appearance passed. Contrasts, replacement, clearing, PID reuse and delayed replies.")
     }
 }

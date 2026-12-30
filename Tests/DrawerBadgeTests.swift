@@ -44,10 +44,45 @@ enum DrawerBadgeTests {
         drawer.checkStatusSequence()
         drawer.checkTemporaryReveal()
         drawer.checkKeyboard()
+        drawer.checkDuplicateTitles()
     }
 }
 
 private extension Drawer {
+    func checkDuplicateTitles() {
+        let ids = ["test.reader", "test.helper", "test.blank", "test.other", "test.literal", "test.options"]
+        let names = ["Reader", "reader", "  ", "Other", "Reader · test.reader", "Tuckbar options"]
+        let entries = ids.indices.map {
+            DrawerEntry(item: MenuItemRef(bundleID: ids[$0]), icon: NSImage(size: NSSize(width: 16, height: 16)),
+                        isApplicationIcon: false, title: names[$0], ordinal: nil)
+        }
+        var opened: [String] = []
+        panel.contentView = makeContent(entries, widthLimit: 250,
+                                        open: { item, _ in opened.append(item.bundleID) },
+                                        options: { _ in preconditionFailure() })
+        defer { close() }
+        for index in [0, 1, 2, 4, 5] {
+            let label = buttons[index].accessibilityLabel() ?? ""
+            if !label.contains(ids[index]) || label != buttons[index].toolTip {
+                print("FAIL: ambiguous drawer label and tooltip", label, "for", ids[index])
+                exit(1)
+            }
+        }
+        precondition(Set(buttons.compactMap { $0.accessibilityLabel() }).count == buttons.count)
+        precondition(buttons[3].accessibilityLabel() == "Other")
+        precondition(buttons.last?.accessibilityLabel() == "Tuckbar options")
+        let event = DrawerKey()
+        event.destination = panel
+        event.text = "r"
+        for index in 0...1 {
+            event.time += 0.1
+            precondition(handleKey(event) && highlighted == index)
+            buttons[index].activate()
+        }
+        precondition(opened == Array(ids.prefix(2)), "Disambiguating labels cannot redirect activation")
+        print("Distinct drawer labels, repeated-letter selection and original targets passed.")
+    }
+
     func checkClose() {
         var calls = 0
         didClose = { calls += 1 }

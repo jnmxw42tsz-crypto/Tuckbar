@@ -27,7 +27,6 @@ final class LiveArtworkCenter {
         }
     }
     private var badgeHistory: [ButtonKey: EmbeddedBadgeHistory] = [:]
-    private var launches: [pid_t: NSRunningApplication] = [:]
     private var unique = Set<Int>()
     private var lastGood: [Int: DispatchTime] = [:]
     private var ticket: Progress?
@@ -60,17 +59,11 @@ final class LiveArtworkCenter {
 
     func open(_ items: [MenuItemRef]) {
         entries = items
-        launches.removeAll()
-        for item in items where launches[item.pid] == nil {
-            if let app = NSRunningApplication(processIdentifier: item.pid), !app.isTerminated,
-               app.bundleIdentifier == item.bundleID { launches[item.pid] = app }
-        }
         restart()
     }
 
     func close() {
         entries = []
-        launches.removeAll()
         cancel()
     }
 
@@ -132,7 +125,7 @@ final class LiveArtworkCenter {
 
     private func sample(_ targets: [Int], cursor: Int, request: Progress) {
         guard ticket === request, drawer.isVisible else { return }
-        let items = entries, previous = frames, unique = unique, launches = launches
+        let items = entries, previous = frames, unique = unique
         let expires = DispatchTime.now() + 2.0
         // If discovery stalls, don't leave an old color or number on the row.
         let timeout = DispatchWorkItem { [weak self] in
@@ -151,7 +144,9 @@ final class LiveArtworkCenter {
                 var disputed: ArtworkDispute?
                 let frame = autoreleasepool { () -> ArtworkReader.Frame? in
                     let item = items[index]
-                    guard let launch = launches[item.pid], !launch.isTerminated,
+                    // A missed lookup on open is transient. Verify the original
+                    // launch on each sample without forgetting its badge clear.
+                    guard let launch = ButtonKey(item)?.launch, !launch.isTerminated,
                           launch.isEqual(NSRunningApplication(processIdentifier: item.pid)) else { return nil }
                     return ArtworkReader.read(item, previous: previous[index], deadline: end, ticket: request,
                                               allowAlias: unique.contains(index), extras: &extras,
@@ -169,7 +164,7 @@ final class LiveArtworkCenter {
             for (index, read, disputed) in results {
                 guard let key = ButtonKey(items[index]) else { continue }
                 let frame: ArtworkReader.Frame?
-                if !key.launch.isTerminated && key.launch.isEqual(launches[items[index].pid]) {
+                if !key.launch.isTerminated {
                     var history = self.badgeHistory[key] ?? EmbeddedBadgeHistory()
                     frame = history.verified(read, disputedPixels: disputed)
                     self.badgeHistory[key] = history.hasEvidence ? history : nil

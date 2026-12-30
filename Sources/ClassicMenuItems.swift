@@ -7,6 +7,12 @@ struct ClassicMenuSnapshot {
     var items: [MenuItemRef] = []
     var blocked: [CGRect] = []
     var unresolved: Set<pid_t> = []
+    // Members still present on a stable owner bar whose fields timed out.
+    var unreadable: Set<AXUIElement> = []
+    var unreadableIDs: [AXUIElement: String] = [:]
+    // An owner can answer conclusively even when none of its children
+    // are usable. Do not confuse that with an owner we never reached.
+    var confirmedOwners: Set<pid_t> = []
     var unanswered: Set<pid_t> = []
     var interrupted = false
 
@@ -26,7 +32,10 @@ struct ClassicMenuSnapshot {
 
     mutating func rootUnavailable(pid: pid_t, id: String, error: AXError) {
         // These are ordinary answers from apps which have no status items.
-        if error == .noValue || error == .attributeUnsupported { return }
+        if error == .noValue || error == .attributeUnsupported {
+            confirmedOwners.insert(pid)
+            return
+        }
         unanswered.insert(pid)
         if BarPolicy.nativeMeter(id) { unresolved.insert(pid) }
     }
@@ -66,18 +75,32 @@ enum ClassicMenu {
     /// Some older AppKit extras have no subrole. Such a button is eligible
     /// only as a direct child of the same process's AXExtrasMenuBar.
     static func accepts(role: String?, subrole: String?) -> Bool {
-        (role == kAXMenuBarItemRole || role == kAXButtonRole) &&
+        role != nil && compatible(role: role, subrole: subrole)
+    }
+
+    private static func compatible(role: String?, subrole: String?) -> Bool {
+        (role == nil || role == kAXMenuBarItemRole || role == kAXButtonRole) &&
             (subrole == nil || subrole == "AXMenuExtra" || subrole == "AXUnknown")
     }
 
+    // An unreadable role cannot prove eligibility. Other fields can still
+    // rule out reusing a previously verified handle.
+    static func mayKeep(id: String, role: String?, subrole: String?, hidden: Bool?, enabled: Bool?) -> Bool {
+        MenuBarPins.canPin(id) && compatible(role: role, subrole: subrole) && hidden != true && enabled != false
+    }
+
     static func usable(id: String, role: String?, subrole: String?, hidden: Bool?, enabled: Bool?) -> Bool {
-        MenuBarPins.canPin(id) && accepts(role: role, subrole: subrole) && hidden != true && enabled != false
+        role != nil && mayKeep(id: id, role: role, subrole: subrole, hidden: hidden, enabled: enabled)
     }
 
     /// A multi-attribute AX read can succeed even if individual fields
     /// contain an error. Never turn a failed identifier read into a blank ID.
     static func optionalField<T>(_ value: AnyObject, as type: T.Type) -> Bool {
-        if value is T || value is NSNull { return true }
+        value is T || unavailableField(value)
+    }
+
+    static func unavailableField(_ value: AnyObject) -> Bool {
+        if value is NSNull { return true }
         let error = fieldError(value)
         return error == .noValue || error == .attributeUnsupported
     }
@@ -162,16 +185,32 @@ enum ClassicMenu {
         return !secondary && names.contains(kAXShowMenuAction) ? kAXShowMenuAction : nil
     }
 
+    enum ActionRead: Equatable {
+        case request(String), unsupported, unreadable
+    }
+
+    // A timeout cannot prove that a button no longer offers any actions.
     // Only the absence of action-list support permits a one-shot request
     // without a list. Explicitly empty or failed reads must never dispatch.
-    private static func actions(_ button: AXUIElement, timeout: Float) -> [String]? {
-        guard AXUIElementSetMessagingTimeout(button, timeout) == .success else { return [] }
-        var names: CFArray?
-        switch AXUIElementCopyActionNames(button, &names) {
-        case .success: return names as? [String] ?? []
-        case .notImplemented, .attributeUnsupported: return nil
-        default: return []
+    static func actionRead(secondary: Bool, status: AXError, names: [String]?) -> ActionRead {
+        switch status {
+        case .success:
+            guard let names else { return .unreadable }
+            guard let choice = action(secondary: secondary, names: names) else { return .unsupported }
+            return .request(choice)
+        case .notImplemented, .attributeUnsupported:
+            return .request(secondary ? kAXShowMenuAction : kAXPressAction)
+        case .invalidUIElement, .actionUnsupported: return .unsupported
+        default: return .unreadable
         }
+    }
+
+    private static func actions(_ button: AXUIElement, secondary: Bool, timeout: Float) -> ActionRead {
+        let configured = AXUIElementSetMessagingTimeout(button, timeout)
+        guard configured == .success else { return configured == .invalidUIElement ? .unsupported : .unreadable }
+        var names: CFArray?
+        let status = AXUIElementCopyActionNames(button, &names)
+        return actionRead(secondary: secondary, status: status, names: names as? [String])
     }
 
     static func perform(_ button: AXUIElement, secondary: Bool, origin: ClassicMenuOrigin,
@@ -179,7 +218,7 @@ enum ClassicMenu {
         var pid: pid_t = 0
         guard shouldProceed(), AXUIElementGetPid(button, &pid) == .success,
               origin.isCurrent(pid: pid, id: id),
-              let action = action(secondary: secondary, names: actions(button, timeout: 0.12)),
+              case let .request(action) = actions(button, secondary: secondary, timeout: 0.12),
               AXUIElementSetMessagingTimeout(button, 0.45) == .success,
               AXIsProcessTrusted(), !origin.application.isTerminated, shouldProceed() else { return .refused }
         // Never replay a press, including when an open modal menu times out.
@@ -254,30 +293,66 @@ enum ClassicMenu {
                   let info = fields(bar, [kAXRoleAttribute] + childKeys),
                   info[0] as? String == kAXMenuBarRole, let children = ClassicMenu.children(info[1])
             else { snapshot.unresolved.insert(pid); return }
-            guard !children.isEmpty else { return }
+            if children.isEmpty {
+                // A launched app may be rebuilding its bar. Confirm its
+                // empty reading before retiring every known button.
+                guard !app.isTerminated, shouldProceed(), let final = fields(bar, [kAXChildrenAttribute]),
+                      ClassicMenu.children(final[0])?.isEmpty == true else {
+                    snapshot.unresolved.insert(pid)
+                    return
+                }
+                snapshot.confirmedOwners.insert(pid)
+                return
+            }
 
             let includeLabels = discovering && MenuBarPins.canPin(id) && !MenuBarPins.liveApps.contains(id)
             var keys = [kAXRoleAttribute, kAXSubroleAttribute, kAXIdentifierAttribute, kAXHiddenAttribute,
                         kAXEnabledAttribute, "AXFrame", kAXPositionAttribute, kAXSizeAttribute]
             if includeLabels { keys += [kAXDescriptionAttribute, kAXTitleAttribute, kAXHelpAttribute] }
             var seen = Set<AXUIElement>()
+            var unreadable = Set<AXUIElement>()
+            var unreadableIDs: [AXUIElement: String] = [:]
             var batch: [(button: AXUIElement, frame: CGRect, identifier: String, detail: String)] = []
             for child in children {
-                guard shouldProceed(), let button = owned(child, by: pid), seen.insert(button).inserted,
-                      !CFEqual(button, root), !CFEqual(button, bar),
-                      let values = fields(button, keys) else { snapshot.unresolved.insert(pid); continue }
+                guard shouldProceed(), let button = owned(child, by: pid), !CFEqual(button, root),
+                      !CFEqual(button, bar), seen.insert(button).inserted else { snapshot.unresolved.insert(pid); continue }
+                guard let values = fields(button, keys) else {
+                    snapshot.unresolved.insert(pid)
+                    unreadable.insert(button)
+                    continue
+                }
                 let frame = ClassicMenu.bounds(frame: values[5], position: values[6], size: values[7])
-                guard ClassicMenu.optionalField(values[1], as: String.self),
-                      ClassicMenu.optionalField(values[2], as: String.self),
+                let role = values[0] as? String, subrole = values[1] as? String
+                let hidden = values[3] as? Bool, enabled = values[4] as? Bool
+                let readID = ClassicMenu.optionalField(values[2], as: String.self)
+                let identifier = (values[2] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                guard role != nil, ClassicMenu.optionalField(values[1], as: String.self), readID,
                       ClassicMenu.optionalField(values[3], as: Bool.self),
-                      ClassicMenu.optionalField(values[4], as: Bool.self),
-                      ClassicMenu.usable(id: id, role: values[0] as? String, subrole: values[1] as? String,
-                                         hidden: values[3] as? Bool, enabled: values[4] as? Bool),
-                      !discovering || supportsPrimaryAction(button) else {
+                      ClassicMenu.optionalField(values[4], as: Bool.self) else {
+                    snapshot.unresolved.insert(pid)
+                    if ClassicMenu.mayKeep(id: id, role: role, subrole: subrole, hidden: hidden, enabled: enabled) {
+                        unreadable.insert(button)
+                        if readID { unreadableIDs[button] = identifier }
+                    }
+                    continue
+                }
+                guard ClassicMenu.usable(id: id, role: role, subrole: subrole, hidden: hidden, enabled: enabled) else {
                     snapshot.block(pid: pid, frame: frame)
                     continue
                 }
-                let identifier = (values[2] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                if discovering {
+                    switch primaryAction(button) {
+                    case .request: break
+                    case .unsupported:
+                        snapshot.block(pid: pid, frame: frame)
+                        continue
+                    case .unreadable:
+                        snapshot.unresolved.insert(pid)
+                        unreadable.insert(button)
+                        unreadableIDs[button] = identifier
+                        continue
+                    }
+                }
                 let labels = values.dropFirst(8).compactMap { ($0 as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) }
                 let detail = String((labels.first { !$0.isEmpty && $0 != app.localizedName } ?? "").prefix(100))
                 batch.append((button, frame ?? .zero, identifier, detail))
@@ -288,6 +363,13 @@ enum ClassicMenu {
                   let final = fields(bar, childKeys), let latest = final[0] as? [AnyObject],
                   latest.count == children.count, zip(children, latest).allSatisfy({ CFEqual($0, $1) })
             else { snapshot.unresolved.insert(pid); return }
+            // Matching raw arrays do not establish a complete membership
+            // list when ownership failed or the bar repeated a handle.
+            if seen.count == children.count {
+                snapshot.confirmedOwners.insert(pid)
+                snapshot.unreadable.formUnion(unreadable)
+                snapshot.unreadableIDs.merge(unreadableIDs) { _, id in id }
+            }
             var visible: Set<AXUIElement>?
             if discovering, seen.count == children.count, !snapshot.unresolved.contains(pid) {
                 visible = ClassicMenu.visibleChildren(info[2], final[1], among: seen) { owned($0, by: pid) }
@@ -299,13 +381,13 @@ enum ClassicMenu {
                                                visibleInExtrasBar: visible?.contains(entry.button))
                 snapshot.items.append(.classicButton(entry.button, origin: origin, id: id, slot: slot,
                                                      frame: entry.frame, identifier: entry.identifier,
-                                                     detail: entry.detail))
+                                                     detail: entry.detail, knownButtons: seen))
             }
         }
 
-        private func supportsPrimaryAction(_ button: AXUIElement) -> Bool {
-            guard let timeout else { return false }
-            return ClassicMenu.action(secondary: false, names: ClassicMenu.actions(button, timeout: timeout)) != nil
+        private func primaryAction(_ button: AXUIElement) -> ActionRead {
+            guard let timeout else { return .unreadable }
+            return ClassicMenu.actions(button, secondary: false, timeout: timeout)
         }
     }
 }

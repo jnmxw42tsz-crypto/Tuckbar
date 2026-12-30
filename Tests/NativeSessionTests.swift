@@ -124,6 +124,40 @@ enum NativeSessionTests {
         func make() -> NativeSession {
             NativeSession(journalURL: journal, read: { current }, replace: replace)
         }
+
+        // An idle session retains manual holds but releases the lock. A
+        // different copy can leave a new claim for that same switch.
+        do {
+            current = fixture(all)
+            var refuse = false
+            let first = NativeSession(journalURL: journal, read: { current }) { old, new in
+                if refuse { throw NativeSession.Error.conflict }
+                try replace(old, new)
+            }
+            try! first.apply([other], owners: owners)
+            current = fixture(all)
+            try! first.apply([other], owners: owners)
+            check(!first.active && first.hidden.isEmpty, "Manual re-enable releases the idle session")
+            do {
+                let second = make()
+                try! second.apply([other], owners: owners)
+                check(second.active && flags() == [true, false, false], "Another session acquires the same switch")
+            }
+            let pending = try! Data(contentsOf: journal)
+            refuse = true
+            var conflict = false
+            do { try first.apply([other], owners: owners) }
+            catch { conflict = error as? NativeSession.Error == .conflict }
+            check(conflict && first.recoveryPending && (try? Data(contentsOf: journal)) == pending,
+                  "An old hold cannot discard another session's undo record on a refused write")
+            refuse = false
+            try! first.restore()
+            check(!first.active && flags() == [true, true, false] && !FileManager.default.fileExists(atPath: journal.path),
+                  "Retry restores the interrupted session's switch and clears its journal")
+            try! first.apply([other], owners: owners)
+            check(!first.active && flags() == [true, true, false], "The original manual hold still prevents a fresh hide")
+        }
+
         // Simulate an abrupt exit just before and just after the mixed write.
         // Both the old and proposed claims must be recoverable. An unrelated
         // pre-existing disabled switch must stay disabled throughout.
@@ -231,6 +265,7 @@ enum NativeSessionTests {
         do { try preflight.apply([other], owners: owners); fatalError("preflight conflict ignored") }
         catch { check(!preflight.active && flags() == [true, false, false], "Preflight cannot claim an external edit") }
 
+        testCompareOverrides(in: root)
         testReveal(in: root)
         testJournalChanges(in: root)
 
@@ -255,6 +290,102 @@ enum NativeSessionTests {
                       "Unreadable undo data is never replaced or discarded") }
 
         print("Native session passed \(checks) checks")
+    }
+
+    // A concurrent change can first become visible at the last comparison.
+    // Simulate quitting immediately after that conflict, then restarting
+    // after the user has deliberately disabled the same switch again.
+    private static func testCompareOverrides(in root: URL) {
+        enum Action: CaseIterable { case acquire, quit, reveal, returnIcon }
+        let one = "org.example.first", two = "org.example.second"
+        var failures = [String]()
+        func exercise(_ action: Action, atWrite: Bool) {
+            let stage = atWrite ? "backend" : "comparison"
+            let url = root.appendingPathComponent("compare-\(action).json")
+            func rows(_ first: Bool, _ second: Bool) -> Data {
+                fixture([(one, first, [one]), (two, second, [two])])
+            }
+            var current = rows(true, true)
+            let replace: (Data, Data) throws -> Void = { old, new in
+                guard current == old else { throw NativeSession.Error.conflict }
+                current = new
+            }
+            let ownedSecond = action == .quit || action == .reveal
+            do {
+                var compares = 0, comparing = false
+                let session = NativeSession(journalURL: url, read: {
+                    if comparing {
+                        compares += 1
+                        if !atWrite && compares == 2 { current = rows(true, !ownedSecond) }
+                    }
+                    return current
+                }, replace: { old, new in
+                    if comparing && atWrite {
+                        current = rows(true, !ownedSecond)
+                        throw NativeSession.Error.conflict
+                    }
+                    try replace(old, new)
+                })
+                try! session.apply(action == .acquire ? [one] : [one, two], owners: [:])
+                if action == .returnIcon { try! session.revealOnly(two) }
+                comparing = true
+                do {
+                    switch action {
+                    case .acquire: try session.apply([one, two], owners: [:])
+                    case .quit: try session.restore()
+                    case .reveal: try session.revealOnly(two)
+                    case .returnIcon: try session.hideAgain(two)
+                    }
+                    fatalError("Expected a concurrent change at the comparison")
+                } catch {
+                    check(error as? NativeSession.Error == .conflict, "Reject the stale write")
+                }
+                if session.hidden.contains(one) { failures.append("\(action) \(stage): stale hidden owner") }
+            }
+            current = rows(false, !ownedSecond)
+            let restart = NativeSession(journalURL: url, read: { current }, replace: replace)
+            try! restart.restore()
+            let list = try! PropertyListSerialization.propertyList(from: current, format: nil) as! [[String: Any]]
+            let flags = list.compactMap { $0["isAllowed"] as? Bool }
+            if flags != [false, true] { failures.append("\(action) \(stage): restored \(flags), expected [false, true]") }
+            check(!restart.active, "No stale recovery record after restoring independent switches")
+        }
+        for action in Action.allCases {
+            exercise(action, atWrite: false)
+            exercise(action, atWrite: true)
+        }
+        if !failures.isEmpty {
+            print("FAIL: manual re-enable observed during compare", failures)
+            exit(1)
+        }
+        // The old process died after the write, before committing the
+        // staged journal. A user then finishes recovery during our check.
+        let url = root.appendingPathComponent("interrupted.json")
+        let initial = fixture([(one, true, [one])])
+        var current = initial
+        do {
+            let interrupted = NativeSession(journalURL: url, read: { current }) { _, next in
+                current = next
+                throw NSError(domain: "interrupted", code: 1)
+            }
+            do { try interrupted.apply([one], owners: [:]); fatalError("Expected an interrupted write") }
+            catch { check(interrupted.recoveryPending && current != initial, "Preserve a staged write") }
+        }
+        var reads = 0
+        let recovering = NativeSession(journalURL: url, read: {
+            reads += 1
+            if reads == 2 { current = initial }
+            return current
+        }, replace: { _, _ in fatalError("Already restored externally") })
+        do { try recovering.restore() }
+        catch {
+            print("FAIL: external restoration still reported as a failed recovery", error)
+            exit(1)
+        }
+        check(!recovering.active && !FileManager.default.fileExists(atPath: url.path),
+              "No outstanding recovery once every staged switch is enabled")
+        try! recovering.apply([one], owners: [:])
+        check(recovering.hidden.isEmpty, "A switch restored by the user stays visible")
     }
 
     private static func testReveal(in root: URL) {

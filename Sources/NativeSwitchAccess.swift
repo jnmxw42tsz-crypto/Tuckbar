@@ -107,7 +107,12 @@ final class NativeSwitchAccess {
             }
             do {
                 let bookmark = try self.bookmarks.makeBookmark(for: selected)
-                guard !bookmark.isEmpty else { completion(false); return }
+                // The selected file may disappear or become a link while
+                // macOS creates the grant. Keep the old recovery bookmark.
+                guard !bookmark.isEmpty, Self.isAllowedSelection(selected, expected: self.expected) else {
+                    completion(false)
+                    return
+                }
                 self.store.saved = bookmark
                 completion(true)
             } catch {
@@ -132,9 +137,13 @@ final class NativeSwitchAccess {
 
     func replace(_ old: Data, with new: Data) throws {
         try withAuthorizedDomain { domain in
-            guard preferences.synchronize(domain: domain) else { throw AccessError.synchronizeFailed }
+            // Synchronization can flush pending edits as well as read them.
+            // Reject a stale cache before syncing, then check for changes
+            // that arrived during the sync before setting the key.
             guard try matchingValue(domain: domain) == old else { throw AccessError.conflict }
             guard old != new else { return }
+            guard preferences.synchronize(domain: domain) else { throw AccessError.synchronizeFailed }
+            guard try matchingValue(domain: domain) == old else { throw AccessError.conflict }
 
             // From here on the outcome may be uncertain. Do not retry, and
             // never return a preflight error that would drop the undo journal.
