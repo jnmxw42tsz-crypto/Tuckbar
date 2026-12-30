@@ -41,6 +41,8 @@ enum ProbeTests {
         let first = probes.ready(at: 100)
         check(first.map(\.pid) == [2, 3] && first.map(\.bundleID) == ["two", "three"],
               "Probe installed and portable apps using their original process and bundle")
+        check(first[0].readBudget(remaining: 0.45) == 0.24 && first[1].readBudget(remaining: 0.20) == nil,
+              "Do not spend a launch attempt on an already exhausted scan")
         probes.add(pid: 4, bundleID: "four", url: portable, at: 101)
         probes.discovered(pid: 2, bundleID: "two")
         probes.completed(first, at: 101)
@@ -55,6 +57,9 @@ enum ProbeTests {
                   "A duplicate launch or unrelated scan cannot consume a scheduled retry")
             let batch = probes.ready(at: due)
             check(batch.map(\.pid) == [3], "Recheck the delayed installed app on schedule")
+            check(batch[0].readBudget(remaining: 0.45) == 0.40 &&
+                  batch[0].readBudget(remaining: 0.18) == nil,
+                  "Give a retry its own turn when a slow neighbor consumed the shared deadline")
             probes.completed(batch, at: due + 0.1)
         }
         check(probes.nextDeadline == nil, "Each launch uses at most five reads")

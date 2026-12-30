@@ -1,11 +1,12 @@
 import Foundation
 
-private struct Extra: OwnerExtra, Equatable {
+private struct Extra: OwnerExtra, DirectPressTarget, Equatable {
     let pid: pid_t
     let button: Int
     var isSupplementary = true
     var identifier = ""
     var owner: String?
+    var knownButtons = Set<Int>()
     var bundleID: String { owner ?? "example.\(pid)" }
     func sameElement(as other: Extra) -> Bool { pid == other.pid && button == other.button }
 }
@@ -271,7 +272,49 @@ enum InventoryTests {
               "A repeated change can still confirm the new button")
         checkHiddenGroups(check)
         checkRebuiltExtra(check)
+        checkKnownSiblings(check)
         print("Automatic grouping passed \(checks) checks.")
+    }
+
+    private static func checkKnownSiblings(_ check: (Bool, String) -> Void) {
+        // Discovery omitted a hidden sibling but recorded its handle.
+        // Later that sibling becomes visible using the missing button's ID.
+        let first = Extra(pid: 7, button: 1, identifier: "first", knownButtons: [1, 2])
+        let inherited = Extra(pid: 7, button: 2, identifier: "first", knownButtons: [2])
+        let rebuilt = Extra(pid: 7, button: 3, identifier: "first", knownButtons: [3])
+        let owners = [first.pid: first.bundleID]
+        var groups = HiddenMenuGroups<Extra>()
+        func read(_ old: [Extra], _ fresh: [Extra]) -> [Extra]? {
+            groups.updating(old, complete: fresh, requested: owners)
+        }
+        check(read([first], [inherited]) == nil && read([first], [inherited]) == nil && groups.confirming.isEmpty,
+              "A known sibling cannot inherit a missing button's ID even after two readings")
+        check(read([first], [rebuilt]) == nil && read([first], [rebuilt]) == [rebuilt],
+              "A genuinely new handle still replaces a lone named extra after two readings")
+
+        // After a confirmed retirement the survivor still knows which
+        // handle belonged to its sibling, even on a now shorter extras bar.
+        let second = Extra(pid: 7, button: 2, identifier: "second", knownButtons: [1, 2])
+        let pair = [first, second]
+        let only = Extra(pid: 7, button: 1, identifier: "first", knownButtons: [1])
+        check(read(pair, pair) == nil && read(pair, [only]) == nil, "Confirm a removal before retiring a sibling")
+        let smaller = read(pair, [only])!
+        check(smaller.map(\.button) == [1], "Only the confirmed survivor remains")
+        check(read(smaller, [inherited]) == nil && read(smaller, [inherited]) == nil && groups.confirming.isEmpty,
+              "A retired sibling cannot return as a replacement for the survivor")
+        check(read(smaller, pair) == pair, "A returning sibling keeps its own button and appears just once")
+
+        // A surviving anchor and a change in child order cannot make a
+        // previously hidden sibling into a safe replacement either.
+        var original = first
+        original.knownButtons.insert(4)
+        let anchor = Extra(pid: 7, button: 4, identifier: "anchor", knownButtons: original.knownButtons)
+        let visible = [original, anchor]
+        check(read(visible, visible) == nil && groups.isVerified(visible), "Verify the original pair")
+        check(read(visible, [anchor, inherited]) == nil && read(visible, [inherited, anchor]) == nil &&
+              groups.confirming.isEmpty, "The replacement must be new to the missing button")
+        check(read(visible, [rebuilt, anchor]) == nil && read(visible, [anchor, rebuilt]) == [rebuilt, anchor],
+              "A legitimate replacement keeps its place across reordered complete readings")
     }
 
     private static func checkRebuiltExtra(_ check: (Bool, String) -> Void) {

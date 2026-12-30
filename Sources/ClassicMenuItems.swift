@@ -226,12 +226,20 @@ enum ClassicMenu {
         return DirectPressResult.action(dispatched) == .handled ? .handled : .refused
     }
 
+    // ClassicLayout rotates a new owner and then a known one to the
+    // front. Give each a turn long enough for two controls, including
+    // their action lists and final membership check (seven 80 ms reads).
+    static func discoveryDeadline(start: TimeInterval, limit: TimeInterval, index: Int) -> TimeInterval {
+        min(limit, start + (index < 2 ? 0.60 : 0.30))
+    }
+
     fileprivate static func scan(_ applications: [NSRunningApplication], budget: TimeInterval, discovering: Bool,
                                  shouldProceed: () -> Bool) -> ClassicMenuSnapshot {
         var result = ClassicMenuSnapshot()
         guard AXIsProcessTrusted() else { result.interrupted = true; return result }
         let deadline = ProcessInfo.processInfo.systemUptime + budget
         var seen = Set<pid_t>()
+        var inspected = 0
         for app in applications {
             let pid = app.processIdentifier
             let id = app.bundleIdentifier ?? ""
@@ -241,7 +249,9 @@ enum ClassicMenu {
                     BarPolicy.nativeMeter(id) else { continue }
             let now = ProcessInfo.processInfo.systemUptime
             guard shouldProceed(), now < deadline else { result.interrupted = true; break }
-            let reader = Reader(deadline: min(deadline, now + (discovering ? 0.30 : budget)))
+            let reader = Reader(deadline: discovering
+                ? discoveryDeadline(start: now, limit: deadline, index: inspected) : deadline)
+            inspected += 1
             reader.inspect(app, id: id, discovering: discovering, into: &result, shouldProceed: shouldProceed)
         }
         result.items.sort {

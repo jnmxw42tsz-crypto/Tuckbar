@@ -146,6 +146,15 @@ enum ClassicMenuTests {
             checks += 1
         }
 
+        let first = ClassicMenu.discoveryDeadline(start: 0, limit: 1.5, index: 0)
+        let next = ClassicMenu.discoveryDeadline(start: first, limit: 1.5, index: 1)
+        check(first > 7 * 0.079 && next - first > 7 * 0.079,
+              "Rotating owners get enough time to confirm two slow buttons")
+        check(ClassicMenu.discoveryDeadline(start: 0, limit: 1.5, index: 2) == 0.30,
+              "Retain room for other applications in every pass")
+        check(ClassicMenu.discoveryDeadline(start: 1.4, limit: 1.5, index: 0) == 1.5,
+              "A priority read cannot extend the full scan")
+
         var frame = CGRect(x: -6017.5, y: -1080, width: 39.5, height: 22)
         var position = CGPoint(x: 389, y: 4.5)
         var size = CGSize(width: 23, height: 24)

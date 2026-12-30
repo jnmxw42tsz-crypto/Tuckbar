@@ -16,9 +16,11 @@ Tuckbar targets macOS 12 Monterey and later. The universal app includes native c
 
 ## Tuckbar 1.4.4 build 21
 
-**Tray and organizer.** The first click after tray recovery can open the row once discovery finishes. Another click cancels it. A newer tray or organizer action cancels a pending clock click. The organizer rechecks a missing iStat entry while open and revalidates the app under a drag before moving it. [Controller tests](../Tests/OrganizerControllerTests.swift) cover interrupted permission, delayed callbacks and workspace lookups.
+**Tray and organizer.** The row can open after tray recovery. A second shortcut cancels it even while the button is missing. A newer tray or organizer action cancels a pending clock click. The organizer rechecks missing iStat entries and validates the app under a drag before moving it. [Controller tests](../Tests/OrganizerControllerTests.swift) also check the actual list sent to a simulated host when an iStat helper lacks a bundle URL.
 
-**Buttons and badges.** Incomplete button lists cannot authorize a new fold. A previously known sibling cannot inherit a missing button’s click or artwork through a reused identifier. The [classic session](../Tests/ClassicSessionTests.swift) and [direct press](../Tests/DirectPressTests.swift) tests cover slow responses and changing identities. [Image tests](../Tests/StatusArtworkTests.swift) cover explicit dot clears on opaque and transparent icons. Late counts from a terminated app are discarded.
+**Buttons and badges.** Tuckbar waits for a complete group before hiding it. The [inventory](../Tests/InventoryTests.swift) and [direct press](../Tests/DirectPressTests.swift) tests check that a sibling cannot take over a removed button by reusing its identifier. [Image tests](../Tests/StatusArtworkTests.swift) cover explicit dot clears on opaque and transparent icons. Late counts from a terminated app are discarded.
+
+**Slow apps.** A scheduled [launch retry](../Tests/ProbeTests.swift) gets up to 400 ms within a 450 ms scan. Classic discovery gives the first two owners in each rotating pass up to 600 ms each within the existing scan limit. An individual discovery request still times out after 80 ms. A slow or incomplete group may stay visible until a later refresh.
 
 **Optional native hiding.** A running pinned helper protects its parent’s switch even before it publishes a button. The [session tests](../Tests/NativeSessionTests.swift) cover manual changes, two sessions and interrupted writes. These tests use separate simulated stores. A concurrent edit after the final comparison is still possible.
 

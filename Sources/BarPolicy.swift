@@ -3,6 +3,10 @@ import Foundation
 /// iStat's status process owns several live meters. They are the readout,
 /// so they stay in their native slots instead of becoming numbered copies.
 enum BarPolicy {
+    // Keep one complete owner read within the shared discovery deadline.
+    // Two buttons can require five successful replies of up to 80 ms.
+    static let ownerReadLimit: TimeInterval = 0.40
+
     static func nativeMeter(_ identifier: String) -> Bool {
         let name = identifier.lowercased()
         return name == "com.bjango.istatmenus" || name.hasPrefix("com.bjango.istatmenus.")
@@ -201,6 +205,13 @@ struct PendingMenuProbes {
         fileprivate let started: TimeInterval
         fileprivate var attempt = 0
         fileprivate var due: TimeInterval { started + PendingMenuProbes.offsets[attempt] }
+
+        func readBudget(remaining: TimeInterval) -> TimeInterval? {
+            // Leave a slow neighbor due for a fresh scan. Spending every
+            // retry on a fraction of the budget can lose the app forever.
+            let required = attempt == 0 ? 0.24 : BarPolicy.ownerReadLimit
+            return remaining >= required ? required : nil
+        }
     }
     private var owners: [pid_t: Request] = [:]
     private(set) var pendingPins = Set<String>()

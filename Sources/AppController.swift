@@ -2010,7 +2010,7 @@ final class AppController: NSObject, NSApplicationDelegate {
             let supplementary = Set(needed.filter(\.isSupplementary).map(\.pid))
             // Share the previous four-owner ceiling. Let a slow app use
             // spare time for the final membership check when fewer apply.
-            let budget = min(0.24, 0.4 / Double(max(1, selected.count)))
+            let budget = BarPolicy.ownerReadLimit / Double(max(1, selected.count))
             return host.recheckingExtras(needed, selected: selected) { pid, id in
                 // A missing extras bar is normal for a host-only owner.
                 // A timeout reading an existing one never confirms removal.
@@ -2074,7 +2074,7 @@ final class AppController: NSObject, NSApplicationDelegate {
                       app.bundleIdentifier == request.bundleID else { continue }
                 attempted.append(request)
                 let items = MenuItems.supplementaryItems(for: [request.pid: request.bundleID], skipping: [],
-                                                         budget: min(0.18, remaining), requireComplete: true)
+                                                         budget: min(BarPolicy.ownerReadLimit, remaining), requireComplete: true)
                 if items.count == request.count { batches.append((request, app, items)) }
             }
             guard !batches.isEmpty else { return }
@@ -2120,15 +2120,19 @@ final class AppController: NSObject, NSApplicationDelegate {
             let deadline = ProcessInfo.processInfo.systemUptime + 0.45
             for request in pending where !skip.contains(request.pid) {
                 let remaining = deadline - ProcessInfo.processInfo.systemUptime
-                guard remaining > 0.08 else { break }
+                guard let budget = request.readBudget(remaining: remaining) else { break }
                 extras += MenuItems.supplementaryItems(for: [request.pid: request.bundleID], skipping: [],
-                                                       budget: min(0.24, remaining))
+                                                       budget: budget)
                 checked.append(request)
             }
+            // The pinned check has its own 400 ms cap. Only launch probes
+            // and placeholder recovery share this 450 ms allowance.
+            let remaining = max(0, deadline - ProcessInfo.processInfo.systemUptime)
             let result = visible.apply(host.addingUnseenOwners(extras, excluding: known))
             let check = PlaceholderCheck(recovery, owners: placeholders, inventory: result.inventory,
                                          known: known.union(placeholders.keys.filter(launches.contains)),
-                                         excluding: excluded, deadline: lastAttempt ? deadline : nil)
+                                         excluding: excluded,
+                                         deadline: lastAttempt ? ProcessInfo.processInfo.systemUptime + remaining : nil)
             return (result.inventory, result.deferred, checked, check)
         }) { [weak self] scanned, deferred, checked, check in
             guard let self else { return }

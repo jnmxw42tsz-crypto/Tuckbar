@@ -65,12 +65,6 @@ enum DirectPressResult {
     }
 }
 
-protocol DirectPressTarget: BarMember {
-    associatedtype Handle: Hashable
-    var button: Handle { get }
-    var knownButtons: Set<Handle> { get }
-}
-
 extension DirectPressTarget {
     // Use the same identity checks for clicks, badge numbers and artwork.
     // A timed-out AX read is different from a button with no identifier.
@@ -78,23 +72,6 @@ extension DirectPressTarget {
         guard ClassicMenu.optionalField(raw, as: String.self) else { return false }
         let current = (raw as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return current == (system ? bundleID : identifier)
-    }
-
-    func replacement(in candidates: [Self]) -> Self? {
-        // A reappearing handle can have a changed ID while a sibling
-        // inherits the old one. Neither is a safe retry target.
-        guard !identifier.isEmpty, !candidates.contains(where: { sameElement(as: $0) }) else { return nil }
-        let matches = candidates.filter {
-            $0.pid == pid && $0.bundleID == bundleID && $0.identifier == identifier
-        }
-        // The same replacement handle may have changed identity while
-        // reading the host. Counting only matches would miss its other ID.
-        // A former sibling can inherit a removed button's identifier.
-        // That existing handle is not a replacement for either clicks
-        // or live artwork, even when it now has the only matching name.
-        guard let match = matches.first, matches.count == 1, !knownButtons.contains(match.button),
-              candidates.filter({ match.sameElement(as: $0) }).count == 1 else { return nil }
-        return match
     }
 }
 

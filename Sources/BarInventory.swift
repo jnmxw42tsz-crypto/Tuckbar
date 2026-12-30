@@ -15,8 +15,34 @@ protocol BarMember {
     func sameElement(as other: Self) -> Bool
 }
 
+protocol DirectPressTarget: BarMember {
+    associatedtype Handle: Hashable
+    var button: Handle { get }
+    var knownButtons: Set<Handle> { get }
+}
+
+extension DirectPressTarget {
+    func replacement(in candidates: [Self]) -> Self? {
+        // A reappearing handle can have a changed ID while a sibling
+        // inherits the old one. Neither is a safe retry target.
+        guard !identifier.isEmpty, !candidates.contains(where: { sameElement(as: $0) }) else { return nil }
+        let matches = candidates.filter {
+            $0.pid == pid && $0.bundleID == bundleID && $0.identifier == identifier
+        }
+        // The same replacement handle may have changed identity while
+        // reading the host. Counting only matches would miss its other ID.
+        // A former sibling can inherit a removed button's identifier.
+        // That existing handle is not a replacement for either clicks
+        // or live artwork, even when it now has the only matching name.
+        guard let match = matches.first, matches.count == 1, !knownButtons.contains(match.button),
+              candidates.filter({ match.sameElement(as: $0) }).count == 1 else { return nil }
+        return match
+    }
+}
+
 protocol OwnerExtra: BarMember {
     var isSupplementary: Bool { get }
+    func replacement(in candidates: [Self]) -> Self?
 }
 
 /// A hidden owner has no host slots to count. First establish the entire
@@ -90,7 +116,9 @@ struct HiddenMenuGroups<Item: OwnerExtra> {
             // so a constantly changing owner cannot starve other owners.
             guard proposal.original.first?.isSupplementary == old[0].isSupplementary,
                   matches(proposal.original, old), matches(proposal.replacement, fresh) else { continue }
-            let retained = old[0].isSupplementary ? fresh : old.filter { item in
+            // A shorter bar has lost evidence of the retired siblings.
+            // Keep each survivor's original handle and known buttons.
+            let retained = fresh.count == old.count ? fresh : old.filter { item in
                 fresh.contains { $0.sameElement(as: item) }
             }
             changed[pid] = retained
@@ -100,9 +128,8 @@ struct HiddenMenuGroups<Item: OwnerExtra> {
         let grown = BarInventory.addingSiblings(to: current, from: growth, requested: requested)
         return grown.compactMap { old in
             guard let fresh = changed[old.pid] else { return old }
-            return fresh.first {
-                $0.sameElement(as: old) || (old.isSupplementary && !old.identifier.isEmpty && $0.identifier == old.identifier)
-            }
+            if let exact = fresh.first(where: { old.sameElement(as: $0) }) { return exact }
+            return old.isSupplementary ? old.replacement(in: fresh) : nil
         }
     }
 
@@ -127,8 +154,7 @@ struct HiddenMenuGroups<Item: OwnerExtra> {
         // Only two complete, identical reads of its unique, nonempty ID can
         // replace its handle. A native slot keeps its original click path.
         if old.count == 1 {
-            return old[0].isSupplementary && fresh.count == 1 && !old[0].identifier.isEmpty &&
-                fresh[0].identifier == old[0].identifier
+            return old[0].isSupplementary && fresh.count == 1 && old[0].replacement(in: fresh) != nil
         }
         let survivors = fresh.filter { item in old.contains { $0.sameElement(as: item) } }
         guard !survivors.isEmpty, survivors.allSatisfy({ item in
@@ -138,9 +164,8 @@ struct HiddenMenuGroups<Item: OwnerExtra> {
         // changed handle for the same uniquely identified button.
         if fresh.count < old.count { return survivors.count == fresh.count }
         guard old[0].isSupplementary, survivors.count == old.count - 1,
-              let added = fresh.first(where: { item in !old.contains { $0.sameElement(as: item) } }),
-              !added.identifier.isEmpty else { return false }
-        return old.contains { $0.identifier == added.identifier }
+              let missing = old.first(where: { item in !fresh.contains { $0.sameElement(as: item) } }) else { return false }
+        return missing.replacement(in: fresh) != nil
     }
 }
 

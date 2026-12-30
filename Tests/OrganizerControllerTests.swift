@@ -261,6 +261,9 @@ struct MenuItemRef {
     var classic: Origin? = nil
     fileprivate let originalOwner: NSRunningApplication?
     func sameElement(as other: Self) -> Bool { pid == other.pid && identifier == other.identifier }
+    // In this fixture identifiers are handles. There is no distinct
+    // replacement with the same identifier.
+    func replacement(in candidates: [Self]) -> Self? { nil }
     func matches(_ other: Self) -> Bool { sameElement(as: other) }
 }
 
@@ -345,15 +348,20 @@ private enum MenuItems {
     static func withSnapshot<T>(_ body: () -> T) -> T { body() }
     static func placeholderOnlyOwners() -> [pid_t: String] { [:] }
     static var extrasReply: [MenuItemRef]? = []
+    static var lastExtraBudget: TimeInterval?
     static var noExtrasBar = false
     static func supplementaryReading(for owners: [pid_t: String], skipping known: Set<pid_t>,
                                      budget: TimeInterval, requireComplete: Bool = false,
                                      hostOnly: Bool = false) -> [MenuItemRef]? {
+        lastExtraBudget = budget
         if noExtrasBar { return hostOnly ? [] : nil }
         return extrasReply
     }
     static func supplementaryItems(for owners: [pid_t: String], skipping known: Set<pid_t>,
-                                   budget: TimeInterval, requireComplete: Bool = false) -> [MenuItemRef] { extrasReply ?? [] }
+                                   budget: TimeInterval, requireComplete: Bool = false) -> [MenuItemRef] {
+        lastExtraBudget = budget
+        return extrasReply ?? []
+    }
     static func hasLiveBar() -> Bool { fatalError() }
     static func slotCounts() -> [pid_t: Int] { fatalError() }
     static func ownButtonFrames() -> [CGRect] { [] }
@@ -1983,6 +1991,8 @@ private extension AppController {
             let empty = BarInventory<MenuItemRef>(items: [], slots: [:], live: true)
             MenuItems.extrasReply = nil
             let unanswered = check.apply(empty)
+            precondition((MenuItems.lastExtraBudget ?? 0) > 0.32,
+                         "An isolated owner needs room for four successful 79 ms reads")
             guard unanswered.deferred == [id] else {
                 print("FAIL: a timeout confirming a pinned owner's extras counted as an empty response")
                 exit(1)
@@ -1999,6 +2009,36 @@ private extension AppController {
             MenuItems.extrasReply = [extra]
             precondition(check.apply(empty).inventory.items.first?.isSupplementary == true)
             MenuItems.extrasReply = []
+        }
+        // Missing slots and launches both require a final membership
+        // check after the application, bar and per-button reads.
+        do {
+            let now = ProcessInfo.processInfo.systemUptime
+            var recovery = PlaceholderRecovery()
+            recovery.begin([pid])
+            let slots = [pid: 1], owners = [pid: id]
+            let sample = recovery.sample(owners: owners, slots: slots, live: true, known: [], excluding: [])
+            recovery.completed([], observing: sample)
+            MenuItems.lastExtraBudget = nil
+            let check = PlaceholderCheck(recovery, owners: owners,
+                inventory: BarInventory(items: [], slots: slots, live: true),
+                known: [], excluding: [], deadline: now + 0.45)
+            precondition(check.attempted.count == 1 && (MenuItems.lastExtraBudget ?? 0) > 0.32)
+            for retry in [false, true] {
+                let probe = AppController(defaults: defaults)
+                probe.phase = .ready
+                probe.probes.add(pid: pid, bundleID: id, url: home, at: now - 4)
+                if retry { probe.probes.completed(probe.probes.ready(at: now - 4), at: now - 4) }
+                MenuItems.lastExtraBudget = nil
+                probe.scanNewButtons(token: probe.revision, generation: probe.appListGeneration)
+                let budget = MenuItems.lastExtraBudget ?? 0
+                precondition(retry ? (0.32...0.4).contains(budget) : budget == 0.24,
+                             "A scheduled retry must have enough time to verify a slow app")
+                DispatchQueue.main.runPendingReads()
+                probe.stopTracking()
+                probe.rescan?.cancel()
+                probe.visibility.restore()
+            }
         }
         // A launch probe can overlap a half-published multi-button group.
         // Keep the delayed retry until we can adopt all of its buttons.
