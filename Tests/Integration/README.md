@@ -127,6 +127,8 @@ bash Tests/Integration/run.sh --build "$native" Native
 bash Tests/Integration/run.sh --run "$native" Native
 ```
 
+The Native suite reports SKIP with status 2 when it cannot verify any supported chat control. A pass requires exercising the drawer and checking restoration.
+
 For a setup with three iStat Menus buttons, run this extra check while the messaging apps stay hidden. It looks for the same action-capable controls across several readings and compares accessible titles, values and value descriptions in memory for about seven seconds. The output reports whether each field changed and omits the readings themselves. Static labels or unavailable fields can leave this check inconclusive even when the graphic is updating.
 
 ```sh

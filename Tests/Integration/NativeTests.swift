@@ -197,6 +197,7 @@ private extension MenuItems {
             let live = hasLiveBar() || (windows.allSatisfy(\.complete) && windows.contains { $0.liveCount > 0 })
             var result = NativeBar(live: live, slots: counts, visible: laidOut)
             let entries = discover(in: windows, counts: counts)
+            let handles = Dictionary(grouping: entries, by: \.pid).mapValues { Set($0.map(\.element)) }
             for entry in entries.sorted(by: { $0.frame.minX < $1.frame.minX }) {
                 guard let owner = selected[entry.pid], !entry.frame.isEmpty else { continue }
                 if let action = nativeAction(entry.element, owner: owner.pid) {
@@ -205,12 +206,14 @@ private extension MenuItems {
                 }
                 guard !owner.meter,
                       let fields = read(entry.element, [kAXRoleAttribute, kAXIdentifierAttribute]),
-                      let role = fields[0] as? String, role == kAXButtonRole || role == kAXMenuBarItemRole
+                      let role = fields[0] as? String, role == kAXButtonRole || role == kAXMenuBarItemRole,
+                      ClassicMenu.optionalField(fields[1], as: String.self), owner.current
                 else { continue }
                 let identifier = (fields[1] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 let item = MenuItemRef(bundleID: owner.id, pid: owner.pid, name: owner.id, detail: "",
                                        slot: result.items.count, frame: entry.frame, button: entry.element,
-                                       identifier: identifier, fromHit: entry.placeholder)
+                                       identifier: identifier, fromHit: entry.placeholder,
+                                       originalOwner: owner.app, knownButtons: handles[entry.pid] ?? [])
                 if artworkButton(item) != nil { result.items.append(item) }
             }
             return result
@@ -481,9 +484,9 @@ private extension AppController {
         }
     }
 
-    func runNativeQA() async throws {
+    func runNativeQA() async throws -> Bool {
         let running = NativeOwner.running()
-        guard !running.isEmpty else { nativeLog("SKIP no target apps running"); return }
+        guard !running.isEmpty else { nativeLog("SKIP no target apps running"); return false }
         var initial = await nativeRead { MenuItems.nativeBar(running) }
         for _ in 0..<8 where !initial.live || initial.slots.isEmpty {
             try await Task.sleep(nanoseconds: 200 * 1_000_000)
@@ -501,7 +504,7 @@ private extension AppController {
             return true
         }
         let retained = initial.items.filter { item in owners.contains(where: { $0.pid == item.pid }) }
-        guard !retained.isEmpty else { nativeLog("SKIP no verified native chat controls"); return }
+        guard !retained.isEmpty else { nativeLog("SKIP no verified native chat controls"); return false }
         catalog = retained
         let before = await nativeRead { MenuItems.nativeSignals(retained) }
         for index in retained.indices {
@@ -524,6 +527,7 @@ private extension AppController {
         stopTracking()
         visibility.restore()
         try await verifyNativeBar(owners, baseline: initial, hidden: false, stage: "restored")
+        return true
     }
 }
 
@@ -554,7 +558,9 @@ private enum NativeTests {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
             Task { @MainActor in
                 do {
-                    try await controller.runNativeQA()
+                    guard try await controller.runNativeQA() else {
+                        finish(2, "SKIP native status QA needs at least one verified chat control")
+                    }
                     finish(0, "PASS native status QA completed")
                 } catch let error as NativeFailure {
                     finish(1, "FAIL \(error.reason)")
